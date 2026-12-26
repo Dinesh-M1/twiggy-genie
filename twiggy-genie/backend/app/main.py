@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -131,6 +131,81 @@ app.add_middleware(
 
 # Mount authenticated remote Streamable HTTP MCP server at /mcp
 app.mount("/mcp", build_mcp_asgi_app())
+
+
+@app.get("/", response_class=HTMLResponse)
+def root():
+    return """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Twiggy Genie API</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: #f6f6f8;
+      color: #1c1c1e;
+      margin: 0;
+      padding: 56px 20px;
+    }
+    .card {
+      max-width: 560px;
+      margin: 0 auto;
+      background: #fff;
+      border: 1px solid #e9e9eb;
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+    }
+    .badge {
+      display: inline-block;
+      background: #dcfce7;
+      color: #166534;
+      font-weight: 700;
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    h1 { margin: 14px 0 6px; font-size: 26px; letter-spacing: -0.02em; }
+    p { color: #686b78; margin: 0 0 22px; line-height: 1.5; font-size: 14px; }
+    a {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 15px;
+      margin: 9px 0;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 14px;
+      border: 1px solid #e9e9eb;
+      color: #1c1c1e;
+      background: #fff;
+    }
+    a:hover { border-color: #fc8019; background: #fff9f5; }
+    a.primary { background: #fc8019; border-color: #fc8019; color: #fff; }
+    a.primary:hover { background: #e06d0c; }
+    .meta { margin-top: 20px; font-size: 12px; color: #686b78; }
+    code { background: #f3f4f6; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">● Online</span>
+    <h1>Twiggy Genie API</h1>
+    <p>FastAPI commerce backend, deterministic diet &amp; allergen guardrails, streaming Genie agent, and remote Streamable HTTP MCP server.</p>
+    <a class="primary" href="https://twiggy-genie-omega-gilt.vercel.app/" target="_blank" rel="noreferrer">
+      <span>Open Live App (Vercel)</span><span>→</span>
+    </a>
+    <a href="/docs"><span>Interactive API Docs</span><code>/docs</code></a>
+    <a href="/api/health"><span>Health Check</span><code>/api/health</code></a>
+    <a href="/mcp/"><span>Remote MCP Endpoint</span><code>/mcp/</code></a>
+    <div class="meta">Eval token endpoint: <code>POST /api/eval/token</code></div>
+  </div>
+</body>
+</html>"""
 
 
 @app.get("/api/health")

@@ -14,12 +14,15 @@ import {
   fetchMemory,
   fetchMenu,
   fetchRestaurants,
+  loginUser,
   mintDemoToken,
   placeOrder,
   previewOrder,
   setCartItemQuantity,
+  signupUser,
   streamChat,
   subscribeOrderEvents,
+  updateMe,
 } from "./api";
 
 type ChatMsg = {
@@ -32,11 +35,11 @@ type ChatMsg = {
 const ALLERGEN_OPTIONS = ["peanut", "dairy", "gluten", "soy", "tree_nut", "egg", "shellfish"];
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const CITY_COORDS: Record<string, [number, number]> = {
-  Bengaluru: [12.97146, 77.58770],
+  Bengaluru: [12.97146, 77.5877],
   Chennai: [13.08131, 80.28217],
   Delhi: [28.61817, 77.20768],
   Hyderabad: [17.39148, 78.48703],
-  Mumbai: [19.07072, 72.87960],
+  Mumbai: [19.07072, 72.8796],
   Pune: [18.52122, 73.86615],
 };
 
@@ -51,6 +54,31 @@ function nearestCity(lat: number, lng: number): string {
     }
   }
   return best;
+}
+
+function renderBold(line: string) {
+  const parts = line.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) =>
+    part.startsWith("**") && part.endsWith("**") ? (
+      <strong key={i}>{part.slice(2, -2)}</strong>
+    ) : (
+      <React.Fragment key={i}>{part}</React.Fragment>
+    )
+  );
+}
+
+function renderChatText(text: string) {
+  return text.split("\n").map((line, i) => {
+    const clean = line.trimStart();
+    if (clean.startsWith("### ")) {
+      return (
+        <div key={i} style={{ fontWeight: 700, marginTop: 8, marginBottom: 2 }}>
+          {renderBold(clean.slice(4))}
+        </div>
+      );
+    }
+    return <div key={i}>{clean ? renderBold(line) : "\u00A0"}</div>;
+  });
 }
 
 const QUICK_PROMPTS = [
@@ -87,6 +115,15 @@ export default function App() {
   const [address, setAddress] = useState("Central Bengaluru");
   const [locating, setLocating] = useState(false);
 
+  // Auth modal state (M1)
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPass, setAuthPass] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [signedInUser, setSignedInUser] = useState<string | null>(null);
+
   const [toast, setToast] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState("");
@@ -114,59 +151,136 @@ export default function App() {
     setTimeout(() => setToast(""), 5000);
   }
 
+  async function hydrateSession(
+    activeToken: string,
+    activeProfile: typeof profile,
+    label?: string
+  ) {
+    setToken(activeToken);
+    setMessages([
+      {
+        id: "welcome",
+        role: "assistant",
+        content: `${label ? `Welcome back, ${label}! ` : ""}Session ready for ${activeProfile.city} (${activeProfile.diet}${
+          activeProfile.allergens.length
+            ? `, no ${activeProfile.allergens.join(", ")}`
+            : ""
+        }). Chat with me or switch to Explore Restaurants to browse menus directly.`,
+        trace: [],
+      },
+    ]);
+    setCart(EMPTY_CART);
+    setPreview(null);
+    setHighValAck(false);
+    setActiveOrderId(null);
+    setOrderEvents([]);
+    setSelectedRest(null);
+    setMenuDishes([]);
+    lastEventIdRef.current = 0;
+
+    const [c, rs, mem] = await Promise.all([
+      fetchCart(activeToken),
+      fetchRestaurants(activeToken, { city: activeProfile.city }),
+      fetchMemory(activeToken),
+    ]);
+    setCart(c);
+    setRestaurants(rs);
+    setMemoryHint(mem.suggestion_prompt);
+  }
+
   async function startSession(overrideProfile = profile) {
     try {
+      setSignedInUser(null);
       const data = await mintDemoToken(overrideProfile);
-      setToken(data.token);
-      setMessages([
-        {
-          id: "welcome",
-          role: "assistant",
-          content: `Session ready for ${overrideProfile.city} (${overrideProfile.diet}${
-            overrideProfile.allergens.length
-              ? `, no ${overrideProfile.allergens.join(", ")}`
-              : ""
-          }). Chat with me or switch to Explore Restaurants to browse menus directly.`,
-          trace: [],
-        },
-      ]);
-      setCart(EMPTY_CART);
-      setPreview(null);
-      setHighValAck(false);
-      setActiveOrderId(null);
-      setOrderEvents([]);
-      setSelectedRest(null);
-      setMenuDishes([]);
-      lastEventIdRef.current = 0;
-
-      const [c, rs, mem] = await Promise.all([
-        fetchCart(data.token),
-        fetchRestaurants(data.token, { city: overrideProfile.city }),
-        fetchMemory(data.token),
-      ]);
-      setCart(c);
-      setRestaurants(rs);
-      setMemoryHint(mem.suggestion_prompt);
+      await hydrateSession(data.token, overrideProfile);
     } catch (e) {
       showError(e);
     }
   }
 
-  async function applyProfile(next: typeof profile) {
-    setProfile(next);
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthBusy(true);
     try {
-      const data = await mintDemoToken(next);
-      setToken(data.token);
-      const rs = await fetchRestaurants(data.token, { city: next.city });
+      const res =
+        authMode === "login"
+          ? await loginUser(authEmail, authPass)
+          : await signupUser({
+              email: authEmail,
+              password: authPass,
+              name: authName.trim() || "Foodie",
+              address: address.trim() || `Central ${profile.city}`,
+              city: profile.city,
+              diet: profile.diet,
+              allergens: profile.allergens,
+              default_budget: profile.budget,
+            });
+      const nextProfile = {
+        diet: res.user.diet,
+        allergens: res.user.allergens,
+        city: res.user.city,
+        budget: res.user.default_budget,
+      };
+      setProfile(nextProfile);
+      setAddress(res.user.address || `Central ${res.user.city}`);
+      setSignedInUser(res.user.name || res.user.email);
+      setAuthOpen(false);
+      setAuthPass("");
+      setToast("");
+      await hydrateSession(res.token, nextProfile, res.user.name || res.user.email);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function handleLogout() {
+    setSignedInUser(null);
+    setToken("");
+    setMessages([]);
+    setRestaurants([]);
+    setSelectedRest(null);
+    setMenuDishes([]);
+    setCart(EMPTY_CART);
+    setPreview(null);
+    setActiveOrderId(null);
+    setOrderEvents([]);
+    setMemoryHint(null);
+    lastEventIdRef.current = 0;
+  }
+
+  async function applyProfile(next: typeof profile, nextAddress?: string) {
+    setProfile(next);
+    if (nextAddress !== undefined) setAddress(nextAddress);
+    try {
+      let activeToken = token;
+      if (signedInUser && token) {
+        await updateMe(token, {
+          diet: next.diet,
+          allergens: next.allergens,
+          city: next.city,
+          default_budget: next.budget,
+          ...(nextAddress !== undefined ? { address: nextAddress } : {}),
+        });
+      } else {
+        const data = await mintDemoToken(next);
+        activeToken = data.token;
+        setToken(activeToken);
+      }
+
+      const rs = await fetchRestaurants(activeToken, { city: next.city });
       setRestaurants(rs);
       if (selectedRest) {
-        const menu = await fetchMenu(data.token, selectedRest.id);
+        const menu = await fetchMenu(activeToken, selectedRest.id);
         setSelectedRest(menu.restaurant);
         setMenuDishes(menu.dishes);
       }
-      setCart(EMPTY_CART);
-      setPreview(null);
-      setHighValAck(false);
+      if (!signedInUser) {
+        setCart(EMPTY_CART);
+        setPreview(null);
+        setHighValAck(false);
+      }
     } catch (err) {
       showError(err);
     }
@@ -182,8 +296,8 @@ export default function App() {
       async (pos) => {
         const { latitude, longitude } = pos.coords;
         const city = nearestCity(latitude, longitude);
-        setAddress(`GPS (${latitude.toFixed(4)}, ${longitude.toFixed(4)}) · ${city}`);
-        await applyProfile({ ...profile, city });
+        const gpsAddr = `GPS (${latitude.toFixed(4)}, ${longitude.toFixed(4)}) · ${city}`;
+        await applyProfile({ ...profile, city }, gpsAddr);
         setLocating(false);
       },
       (err) => {
@@ -386,6 +500,12 @@ export default function App() {
 
   const latestStatus = orderEvents[orderEvents.length - 1]?.status;
   const canCancel = latestStatus === "PLACED" || latestStatus === "ACCEPTED";
+  const dietSelectValue =
+    profile.diet === "veg" &&
+    profile.allergens.includes("dairy") &&
+    profile.allergens.includes("egg")
+      ? "vegan"
+      : profile.diet;
 
   return (
     <>
@@ -402,10 +522,19 @@ export default function App() {
           <div className="profile-controls">
             <select
               className="control-select"
-              value={profile.diet}
-              onChange={(e) => void applyProfile({ ...profile, diet: e.target.value as DietType })}
+              value={dietSelectValue}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "vegan") {
+                  const merged = Array.from(new Set([...profile.allergens, "dairy", "egg"]));
+                  void applyProfile({ ...profile, diet: "veg", allergens: merged });
+                } else {
+                  void applyProfile({ ...profile, diet: v as DietType });
+                }
+              }}
             >
               <option value="veg">🟢 Veg</option>
+              <option value="vegan">🌱 Vegan</option>
               <option value="jain">🌿 Jain</option>
               <option value="eggetarian">🟡 Eggetarian</option>
               <option value="nonveg">🔴 Non-Veg</option>
@@ -423,26 +552,32 @@ export default function App() {
               ))}
             </select>
 
+            {signedInUser ? (
+              <button className="btn-outline" onClick={handleLogout}>
+                👤 {signedInUser} · Log Out
+              </button>
+            ) : (
+              <button className="btn-outline" onClick={() => setAuthOpen(true)}>
+                Sign In
+              </button>
+            )}
+
             <button className="btn-primary" onClick={() => startSession()}>
-              {token ? "Apply & New Session" : "Start Ordering"}
+              {token ? "New Demo Session" : "Start Ordering"}
             </button>
           </div>
-          <div style={{ flex: "1 1 100%" }}>
-            <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-              <input
-                className="chat-input"
-                style={{ flex: 1, minWidth: 200, padding: "8px 12px", fontSize: 13 }}
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="Enter delivery address (e.g., Indiranagar 100ft Rd)"
-              />
-              <button className="btn-outline" onClick={handleUseGPS} disabled={locating}>
-                {locating ? "Locating…" : "📍 Use GPS"}
-              </button>
-            </div>
-            <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-              <strong>Deliver to:</strong> {address}
-            </div>
+
+          <div style={{ flex: "1 1 100%", display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              className="chat-input"
+              style={{ flex: 1, minWidth: 200, padding: "8px 12px", fontSize: 13 }}
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="Enter delivery address (e.g., Indiranagar 100ft Rd)"
+            />
+            <button className="btn-outline" onClick={handleUseGPS} disabled={locating}>
+              {locating ? "Locating…" : "📍 Use GPS"}
+            </button>
           </div>
         </div>
       </header>
@@ -491,15 +626,21 @@ export default function App() {
               <div className="chat-body">
                 {!token && (
                   <div className="empty-state">
-                    Pick your diet, city, and allergens above, then click{" "}
-                    <strong>Start Ordering</strong> to launch an isolated MCP session.
+                    <strong>Sign In</strong> to save your profile and order history, or click{" "}
+                    <strong>Start Ordering</strong> for an instant demo session.
                   </div>
                 )}
 
                 {messages.map((m) => (
                   <div key={m.id} className={`bubble-row ${m.role}`}>
                     <div className={`bubble ${m.role}`}>
-                      {m.content || (sending && m.role === "assistant" ? "Thinking…" : "")}
+                      {m.content
+                        ? m.role === "assistant"
+                          ? renderChatText(m.content)
+                          : m.content
+                        : sending && m.role === "assistant"
+                        ? "Thinking…"
+                        : ""}
                     </div>
                     {m.trace.length > 0 && (
                       <div className="trace-row">
@@ -641,11 +782,11 @@ export default function App() {
 
               {!token ? (
                 <div className="card empty-state">
-                  Click <strong>Start Ordering</strong> to browse live safe restaurants.
+                  Click <strong>Start Ordering</strong> or <strong>Sign In</strong> to browse live safe restaurants.
                 </div>
               ) : restaurants.length === 0 ? (
                 <div className="card empty-state">
-                  No open restaurants in {profile.city} matched your current diet & allergen filters.
+                  No open restaurants in {profile.city} matched your current diet &amp; allergen filters.
                 </div>
               ) : (
                 <div className="restaurant-grid">
@@ -696,9 +837,7 @@ export default function App() {
                 </div>
                 {cart.items.map((item) => (
                   <div key={item.dish_id} className="cart-item">
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      {item.name}
-                    </span>
+                    <span style={{ flex: 1, minWidth: 0 }}>{item.name}</span>
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                       <button
                         className="btn-outline"
@@ -728,6 +867,9 @@ export default function App() {
                 <div style={{ fontSize: 12, color: "#686b78", marginTop: 4 }}>
                   Estimated delivery: ~{cart.eta_minutes} mins
                 </div>
+                <div style={{ fontSize: 12, color: "#686b78", marginTop: 2 }}>
+                  <strong>Deliver to:</strong> {address}
+                </div>
 
                 {!preview ? (
                   <button
@@ -741,7 +883,7 @@ export default function App() {
                   <div className="preview-box">
                     <div style={{ fontWeight: 800, marginBottom: 4 }}>Confirm Order</div>
                     <div>ID: <code>{preview.confirmation_id.slice(0, 14)}…</code></div>
-                    <div>Deliver to: {preview.delivery_address}</div>
+                    <div>Deliver to: {address || preview.delivery_address}</div>
                     {preview.requires_high_value_confirm && (
                       <label style={{ display: "flex", gap: 6, marginTop: 8, fontWeight: 700, color: "#9a3412" }}>
                         <input
@@ -804,6 +946,80 @@ export default function App() {
           </div>
         </aside>
       </main>
+
+      {authOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.45)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 50,
+            padding: 16,
+          }}
+          onClick={() => setAuthOpen(false)}
+        >
+          <form
+            className="card"
+            style={{ width: "100%", maxWidth: 380, padding: 22, display: "grid", gap: 10 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleAuthSubmit}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0 }}>
+                {authMode === "login" ? "Log in to Twiggy Genie" : "Create your account"}
+              </h3>
+              <button
+                type="button"
+                className="btn-outline"
+                style={{ padding: "2px 8px", fontSize: 12 }}
+                onClick={() => setAuthOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            {authMode === "signup" && (
+              <input
+                className="chat-input"
+                placeholder="Full name"
+                value={authName}
+                onChange={(e) => setAuthName(e.target.value)}
+                required
+              />
+            )}
+            <input
+              className="chat-input"
+              type="email"
+              placeholder="Email address"
+              value={authEmail}
+              onChange={(e) => setAuthEmail(e.target.value)}
+              required
+            />
+            <input
+              className="chat-input"
+              type="password"
+              placeholder="Password (min 6 chars)"
+              value={authPass}
+              onChange={(e) => setAuthPass(e.target.value)}
+              minLength={6}
+              required
+            />
+
+            <button className="btn-primary" type="submit" disabled={authBusy}>
+              {authBusy ? "Please wait…" : authMode === "login" ? "Log In" : "Sign Up"}
+            </button>
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={() => setAuthMode(authMode === "login" ? "signup" : "login")}
+            >
+              {authMode === "login" ? "Need an account? Sign Up" : "Have an account? Log In"}
+            </button>
+          </form>
+        </div>
+      )}
     </>
   );
 }

@@ -1,5 +1,24 @@
 export type DietType = "veg" | "jain" | "eggetarian" | "nonveg";
 
+export type AuthUser = {
+  id: string;
+  email: string;
+  name: string;
+  address: string;
+  city: string;
+  lat: number;
+  lng: number;
+  diet: DietType;
+  allergens: string[];
+  default_budget: number;
+  is_eval: boolean;
+};
+
+export type AuthResponse = {
+  token: string;
+  user: AuthUser;
+};
+
 export type TraceEvent = {
   event: "tool_start" | "tool_result" | "guardrail_blocked";
   tool: string;
@@ -117,6 +136,55 @@ export function mintDemoToken(profile: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(profile),
+  });
+}
+
+export function signupUser(payload: {
+  email: string;
+  password: string;
+  name: string;
+  address: string;
+  city: string;
+  diet: DietType;
+  allergens: string[];
+  default_budget: number;
+}) {
+  return jsonFetch<AuthResponse>("/api/auth/signup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginUser(email: string, password: string) {
+  return jsonFetch<AuthResponse>("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export function fetchMe(token: string) {
+  return jsonFetch<AuthUser>("/api/auth/me", {
+    headers: authHeaders(token),
+  });
+}
+
+export function updateMe(
+  token: string,
+  payload: Partial<{
+    name: string;
+    address: string;
+    city: string;
+    diet: DietType;
+    allergens: string[];
+    default_budget: number;
+  }>
+) {
+  return jsonFetch<AuthUser>("/api/auth/me", {
+    method: "PATCH",
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
   });
 }
 
