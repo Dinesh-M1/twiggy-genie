@@ -4,6 +4,11 @@ Submission for **AccioJob India AI Open (Round 2 · AI Engineer Build)**.
 
 A deeper, not bigger, implementation of Twiggy's commerce API, remote Streamable HTTP MCP server (`/mcp`), and Genie streaming web app covering **M1–M6** and **G1–G3** with strict, code-enforced guardrails.
 
+## Live Demo
+
+- **Frontend:** [Twiggy Genie](https://twiggy-genie-omega-gilt.vercel.app/)
+- **Backend API:** [Twiggy Genie API](https://twiggy-genie-gfyg.onrender.com/)
+
 ## Architecture & Walkthrough Map
 
 | Requirement | Implementation | Key Invariant |
