@@ -1,128 +1,133 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  CartSnapshot,
-  DietType,
-  DishItem,
-  OrderEventItem,
-  OrderPreview,
-  RestaurantCard,
-  TraceEvent,
-  addCartItem,
-  cancelOrder,
-  clearCart,
-  fetchCart,
-  fetchMemory,
-  fetchMenu,
-  fetchRestaurants,
-  loginUser,
-  mintDemoToken,
-  placeOrder,
-  previewOrder,
-  setCartItemQuantity,
-  signupUser,
-  streamChat,
-  subscribeOrderEvents,
-  updateMe,
+  AuthUser, CartSnapshot, DietType, DishItem, OrderEventItem, OrderPreview,
+  RestaurantCard, TraceEvent, addCartItem, cancelOrder, clearCart, fetchCart,
+  fetchMe, fetchMemory, fetchMenu, fetchRestaurants, loginUser, mintDemoToken,
+  placeOrder, previewOrder, setCartItemQuantity, signupUser, streamChat,
+  subscribeOrderEvents, updateMe,
 } from "./api";
 
-type ChatMsg = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  trace: TraceEvent[];
+type ChatMsg = { id: string; role: "user" | "assistant"; content: string; trace: TraceEvent[] };
+type DietOption = DietType | "vegan";
+type NavTab = "home" | "chat" | "restaurants" | "tracking";
+type AuthMode = "login" | "signup";
+type FieldErrors = {
+  firstName?: string; lastName?: string; email?: string;
+  password?: string; confirmPassword?: string; form?: string;
 };
 
 const ALLERGEN_OPTIONS = ["peanut", "dairy", "gluten", "soy", "tree_nut", "egg", "shellfish"];
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const CITY_COORDS: Record<string, [number, number]> = {
-  Bengaluru: [12.97146, 77.5877],
-  Chennai: [13.08131, 80.28217],
-  Delhi: [28.61817, 77.20768],
-  Hyderabad: [17.39148, 78.48703],
-  Mumbai: [19.07072, 72.8796],
-  Pune: [18.52122, 73.86615],
+  Bengaluru: [12.97146, 77.5877], Chennai: [13.08131, 80.28217], Delhi: [28.61817, 77.20768],
+  Hyderabad: [17.39148, 78.48703], Mumbai: [19.07072, 72.8796], Pune: [18.52122, 73.86615],
 };
+const ORDER_STEPS = [
+  { key: "PLACED", label: "Ordered" },
+  { key: "ACCEPTED", label: "Accepted" },
+  { key: "PREPARING", label: "Preparing" },
+  { key: "OUT_FOR_DELIVERY", label: "Out for delivery" },
+  { key: "DELIVERED", label: "Delivered" },
+];
+const QUICK_PROMPTS = ["spicy under 300 in 30 minutes", "show my cart", "order my usual", "something nice"];
+const EMPTY_CART: CartSnapshot = {
+  restaurant_id: null, restaurant_name: null, items: [],
+  total_amount: 0, eta_minutes: 0, item_count: 0, cart_hash: null,
+};
+const TOKEN_KEY = "twiggy_token";
+const MODE_KEY = "twiggy_session_mode";
+const NAME_RE = /^[\p{L}][\p{L}\s'-]*$/u;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function nearestCity(lat: number, lng: number): string {
-  let best = "Bengaluru";
-  let bestDist = Infinity;
+  let best = "Bengaluru"; let bestDist = Infinity;
   for (const [city, [clat, clng]] of Object.entries(CITY_COORDS)) {
     const d = (lat - clat) ** 2 + (lng - clng) ** 2;
-    if (d < bestDist) {
-      bestDist = d;
-      best = city;
-    }
+    if (d < bestDist) { bestDist = d; best = city; }
   }
   return best;
 }
 
-function renderBold(line: string) {
-  const parts = line.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, i) =>
-    part.startsWith("**") && part.endsWith("**") ? (
-      <strong key={i}>{part.slice(2, -2)}</strong>
-    ) : (
-      <React.Fragment key={i}>{part}</React.Fragment>
-    )
+function cuisineEmoji(cuisine: string): string {
+  const c = cuisine.toLowerCase();
+  if (c.includes("biryani")) return "🍛";
+  if (c.includes("south")) return "🥘";
+  if (c.includes("north")) return "🍲";
+  if (c.includes("chinese")) return "🍜";
+  if (c.includes("street")) return "🌮";
+  if (c.includes("dessert")) return "🍰";
+  if (c.includes("sea")) return "🦐";
+  if (c.includes("healthy")) return "🥗";
+  return "🍽️";
+}
+
+function cleanSpaces(value: string): string { return value.trim().replace(/\s+/g, " "); }
+
+function formatTime(ts?: string): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function validateName(raw: string, label: string, required: boolean): string | undefined {
+  const value = cleanSpaces(raw);
+  if (!value) return required ? `${label} is required.` : undefined;
+  const minLen = required ? 2 : 1;
+  if (value.length < minLen || value.length > 40) return `${label} must be ${minLen}–40 characters.`;
+  if (!NAME_RE.test(value)) return `${label} can only contain letters, spaces, hyphens (-), or apostrophes (').`;
+  return undefined;
+}
+
+function renderInlineBold(text: string): React.ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, idx) =>
+    part.startsWith("**") && part.endsWith("**")
+      ? <strong key={idx}>{part.slice(2, -2)}</strong>
+      : <React.Fragment key={idx}>{part}</React.Fragment>
   );
 }
 
-function renderChatText(text: string) {
-  return text.split("\n").map((line, i) => {
-    const clean = line.trimStart();
-    if (clean.startsWith("### ")) {
-      return (
-        <div key={i} style={{ fontWeight: 700, marginTop: 8, marginBottom: 2 }}>
-          {renderBold(clean.slice(4))}
-        </div>
-      );
-    }
-    return <div key={i}>{clean ? renderBold(line) : "\u00A0"}</div>;
-  });
+function renderChatText(content: string): React.ReactNode {
+  if (!content) return null;
+  return (
+    <div>
+      {content.split("\n").map((line, i) =>
+        line.startsWith("### ")
+          ? <div key={i} style={{ fontWeight: 700, marginTop: 4 }}>{renderInlineBold(line.slice(4))}</div>
+          : <div key={i} style={{ whiteSpace: "pre-wrap" }}>{renderInlineBold(line)}</div>
+      )}
+    </div>
+  );
 }
-
-const QUICK_PROMPTS = [
-  "spicy under 300 in 30 minutes",
-  "show my cart",
-  "order my usual",
-  "something nice",
-];
-
-const EMPTY_CART: CartSnapshot = {
-  restaurant_id: null,
-  restaurant_name: null,
-  items: [],
-  total_amount: 0,
-  eta_minutes: 0,
-  item_count: 0,
-  cart_hash: null,
-};
 
 export default function App() {
   const [token, setToken] = useState("");
-  const [tab, setTab] = useState<"chat" | "explore">("chat");
-  const [profile, setProfile] = useState<{
-    diet: DietType;
-    allergens: string[];
-    city: string;
-    budget: number;
-  }>({
-    diet: "veg",
-    allergens: ["peanut"],
-    city: "Bengaluru",
-    budget: 500,
+  const [sessionMode, setSessionMode] = useState<"user" | "demo" | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [booting, setBooting] = useState(true);
+
+  const [tab, setTab] = useState<NavTab>("home");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+
+  const [dietOption, setDietOption] = useState<DietOption>("veg");
+  const [profile, setProfile] = useState<{ diet: DietType; allergens: string[]; city: string; budget: number }>({
+    diet: "veg", allergens: ["peanut"], city: "Bengaluru", budget: 500,
   });
   const [address, setAddress] = useState("Central Bengaluru");
   const [locating, setLocating] = useState(false);
 
-  // Auth modal state (M1)
-  const [authOpen, setAuthOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPass, setAuthPass] = useState("");
-  const [authName, setAuthName] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
-  const [signedInUser, setSignedInUser] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<AuthMode>("login");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [errors, setErrors] = useState<FieldErrors>({});
 
   const [toast, setToast] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([]);
@@ -141,885 +146,906 @@ export default function App() {
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const [orderEvents, setOrderEvents] = useState<OrderEventItem[]>([]);
   const [memoryHint, setMemoryHint] = useState<string | null>(null);
+  const [completedCount, setCompletedCount] = useState(0);
 
   const lastEventIdRef = useRef(0);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const pwHasLen = password.length >= 8 && password.length <= 128;
+  const pwHasLetter = /[A-Za-z]/.test(password);
+  const pwHasNumber = /\d/.test(password);
 
   function showError(err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    setToast(msg);
+    setToast(err instanceof Error ? err.message : String(err));
     setTimeout(() => setToast(""), 5000);
   }
 
-  async function hydrateSession(
-    activeToken: string,
-    activeProfile: typeof profile,
-    label?: string
-  ) {
-    setToken(activeToken);
-    setMessages([
-      {
-        id: "welcome",
-        role: "assistant",
-        content: `${label ? `Welcome back, ${label}! ` : ""}Session ready for ${activeProfile.city} (${activeProfile.diet}${
-          activeProfile.allergens.length
-            ? `, no ${activeProfile.allergens.join(", ")}`
-            : ""
-        }). Chat with me or switch to Explore Restaurants to browse menus directly.`,
-        trace: [],
-      },
-    ]);
-    setCart(EMPTY_CART);
-    setPreview(null);
-    setHighValAck(false);
-    setActiveOrderId(null);
-    setOrderEvents([]);
-    setSelectedRest(null);
-    setMenuDishes([]);
-    lastEventIdRef.current = 0;
+  function resetWorkspaceState() {
+    setCart(EMPTY_CART); setPreview(null); setHighValAck(false);
+    setActiveOrderId(null); setOrderEvents([]); setSelectedRest(null);
+    setMenuDishes([]); setSearchQuery(""); lastEventIdRef.current = 0;
+  }
 
+  async function hydrateWorkspace(
+    activeToken: string,
+    activeProfile: { diet: DietType; allergens: string[]; city: string; budget: number },
+    greetingName?: string
+  ) {
+    resetWorkspaceState();
+    setMessages([{
+      id: "welcome", role: "assistant", trace: [],
+      content: `${greetingName ? `Welcome, **${greetingName}**! ` : ""}Ready for **${activeProfile.city}** (${activeProfile.diet}${activeProfile.allergens.length ? `, no ${activeProfile.allergens.join(", ")}` : ""}). Ask me for dishes or browse restaurants on Home.`,
+    }]);
     const [c, rs, mem] = await Promise.all([
       fetchCart(activeToken),
       fetchRestaurants(activeToken, { city: activeProfile.city }),
       fetchMemory(activeToken),
     ]);
-    setCart(c);
-    setRestaurants(rs);
+    setCart(c); setRestaurants(rs);
     setMemoryHint(mem.suggestion_prompt);
+    setCompletedCount(mem.order_count || 0);
   }
 
-  async function startSession(overrideProfile = profile) {
-    try {
-      setSignedInUser(null);
-      const data = await mintDemoToken(overrideProfile);
-      await hydrateSession(data.token, overrideProfile);
-    } catch (e) {
-      showError(e);
-    }
-  }
-
-  async function handleAuthSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setAuthBusy(true);
-    try {
-      const res =
-        authMode === "login"
-          ? await loginUser(authEmail, authPass)
-          : await signupUser({
-              email: authEmail,
-              password: authPass,
-              name: authName.trim() || "Foodie",
-              address: address.trim() || `Central ${profile.city}`,
-              city: profile.city,
-              diet: profile.diet,
-              allergens: profile.allergens,
-              default_budget: profile.budget,
-            });
-      const nextProfile = {
-        diet: res.user.diet,
-        allergens: res.user.allergens,
-        city: res.user.city,
-        budget: res.user.default_budget,
-      };
-      setProfile(nextProfile);
-      setAddress(res.user.address || `Central ${res.user.city}`);
-      setSignedInUser(res.user.name || res.user.email);
-      setAuthOpen(false);
-      setAuthPass("");
-      setToast("");
-      await hydrateSession(res.token, nextProfile, res.user.name || res.user.email);
-    } catch (err) {
-      showError(err);
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  function handleLogout() {
-    setSignedInUser(null);
-    setToken("");
-    setMessages([]);
-    setRestaurants([]);
-    setSelectedRest(null);
-    setMenuDishes([]);
-    setCart(EMPTY_CART);
-    setPreview(null);
-    setActiveOrderId(null);
-    setOrderEvents([]);
-    setMemoryHint(null);
-    lastEventIdRef.current = 0;
-  }
-
-  async function applyProfile(next: typeof profile, nextAddress?: string) {
-    setProfile(next);
-    if (nextAddress !== undefined) setAddress(nextAddress);
-    try {
-      let activeToken = token;
-      if (signedInUser && token) {
-        await updateMe(token, {
-          diet: next.diet,
-          allergens: next.allergens,
-          city: next.city,
-          default_budget: next.budget,
-          ...(nextAddress !== undefined ? { address: nextAddress } : {}),
-        });
-      } else {
-        const data = await mintDemoToken(next);
-        activeToken = data.token;
-        setToken(activeToken);
-      }
-
-      const rs = await fetchRestaurants(activeToken, { city: next.city });
-      setRestaurants(rs);
-      if (selectedRest) {
-        const menu = await fetchMenu(activeToken, selectedRest.id);
-        setSelectedRest(menu.restaurant);
-        setMenuDishes(menu.dishes);
-      }
-      if (!signedInUser) {
-        setCart(EMPTY_CART);
-        setPreview(null);
-        setHighValAck(false);
-      }
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  function handleUseGPS() {
-    if (!navigator.geolocation) {
-      showError("GPS isn't supported in this browser.");
-      return;
-    }
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const { latitude, longitude } = pos.coords;
-        const city = nearestCity(latitude, longitude);
-        const gpsAddr = `GPS (${latitude.toFixed(4)}, ${longitude.toFixed(4)}) · ${city}`;
-        await applyProfile({ ...profile, city }, gpsAddr);
-        setLocating(false);
-      },
-      (err) => {
-        setLocating(false);
-        showError(`Location access denied: ${err.message}`);
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
+  function syncUserProfileToState(u: AuthUser) {
+    const nextProfile = {
+      diet: u.diet, allergens: u.allergens || [],
+      city: u.city || "Bengaluru", budget: u.default_budget || 500,
+    };
+    setProfile(nextProfile);
+    setDietOption(u.diet);
+    setAddress(u.address || `Central ${u.city || "Bengaluru"}`);
+    return nextProfile;
   }
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    let active = true;
+    async function restore() {
+      const savedToken = localStorage.getItem(TOKEN_KEY);
+      const savedMode = localStorage.getItem(MODE_KEY) as "user" | "demo" | null;
+      if (!savedToken || !savedMode) { if (active) setBooting(false); return; }
+      try {
+        const me = await fetchMe(savedToken);
+        if (!active) return;
+        const nextProfile = syncUserProfileToState(me);
+        setToken(savedToken); setUser(me); setSessionMode(savedMode);
+        await hydrateWorkspace(savedToken, nextProfile, savedMode === "user" ? me.name : undefined);
+      } catch {
+        localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(MODE_KEY);
+      } finally {
+        if (active) setBooting(false);
+      }
+    }
+    void restore();
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+
+  useEffect(() => {
+    function onDocClick(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
 
   useEffect(() => {
     if (!token || !activeOrderId) return;
     const ac = new AbortController();
     subscribeOrderEvents(
-      token,
-      activeOrderId,
-      lastEventIdRef.current,
+      token, activeOrderId, lastEventIdRef.current,
       (id, ev) => {
         if (id > lastEventIdRef.current) lastEventIdRef.current = id;
         setOrderEvents((prev) => (prev.some((p) => p.id === id) ? prev : [...prev, ev]));
+        if (ev.status === "DELIVERED") setCompletedCount((n) => n + 1);
       },
       ac.signal
     ).catch(() => {});
     return () => ac.abort();
   }, [token, activeOrderId]);
 
+  function performLogout() {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(MODE_KEY);
+    setToken(""); setUser(null); setSessionMode(null); setMessages([]);
+    setProfileMenuOpen(false); setLogoutModalOpen(false);
+    resetWorkspaceState(); setErrors({}); setPassword(""); setConfirmPassword(""); setTab("home");
+  }
+
+  function requestLogout() {
+    setProfileMenuOpen(false);
+    setLogoutModalOpen(true);
+  }
+
+  async function handleStartDemo(overrideProfile = profile) {
+    setDemoLoading(true); setErrors({}); setProfileMenuOpen(false);
+    try {
+      const data = await mintDemoToken(overrideProfile);
+      localStorage.setItem(TOKEN_KEY, data.token);
+      localStorage.setItem(MODE_KEY, "demo");
+      setToken(data.token); setSessionMode("demo"); setUser(null);
+      await hydrateWorkspace(data.token, overrideProfile);
+    } catch (e) {
+      setErrors({ form: e instanceof Error ? e.message : "Could not start demo session." });
+      showError(e);
+    } finally { setDemoLoading(false); }
+  }
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const nextErrors: FieldErrors = {};
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !EMAIL_RE.test(cleanEmail)) nextErrors.email = "Enter a valid email address.";
+    if (authMode === "signup") {
+      const fnErr = validateName(firstName, "First name", true);
+      const lnErr = validateName(lastName, "Last name", false);
+      if (fnErr) nextErrors.firstName = fnErr;
+      if (lnErr) nextErrors.lastName = lnErr;
+      if (!pwHasLen || !pwHasLetter || !pwHasNumber) nextErrors.password = "Use 8–128 characters with at least 1 letter and 1 number.";
+      if (confirmPassword !== password) nextErrors.confirmPassword = "Passwords do not match.";
+    } else if (!password) nextErrors.password = "Enter your password.";
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    setAuthLoading(true);
+    try {
+      const res = authMode === "signup"
+        ? await signupUser({
+            name: [cleanSpaces(firstName), cleanSpaces(lastName)].filter(Boolean).join(" "),
+            email: cleanEmail, password, city: profile.city, diet: profile.diet,
+            allergens: profile.allergens, address: `Central ${profile.city}`, default_budget: profile.budget,
+          })
+        : await loginUser({ email: cleanEmail, password });
+      localStorage.setItem(TOKEN_KEY, res.token);
+      localStorage.setItem(MODE_KEY, "user");
+      const nextProfile = syncUserProfileToState(res.user);
+      setToken(res.token); setUser(res.user); setSessionMode("user");
+      await hydrateWorkspace(res.token, nextProfile, res.user.name);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Authentication failed.";
+      if (authMode === "login") setErrors({ form: "Invalid email or password." });
+      else if (msg.toLowerCase().includes("already") || msg.includes("409")) setErrors({ email: "An account with this email already exists." });
+      else setErrors({ form: msg });
+    } finally { setAuthLoading(false); }
+  }
+
+  async function applyProfile(nextProfile: { diet: DietType; allergens: string[]; city: string; budget: number }) {
+    setProfile(nextProfile);
+    if (!token) return;
+    try {
+      if (sessionMode === "user") {
+        const updatedUser = await updateMe(token, {
+          diet: nextProfile.diet, allergens: nextProfile.allergens,
+          city: nextProfile.city, address, default_budget: nextProfile.budget,
+        });
+        setUser(updatedUser);
+        setRestaurants(await fetchRestaurants(token, { query: searchQuery, city: nextProfile.city }));
+        if (selectedRest) {
+          const menuData = await fetchMenu(token, selectedRest.id);
+          setSelectedRest(menuData.restaurant); setMenuDishes(menuData.dishes);
+        }
+      } else {
+        const data = await mintDemoToken(nextProfile);
+        localStorage.setItem(TOKEN_KEY, data.token);
+        setToken(data.token);
+        await hydrateWorkspace(data.token, nextProfile);
+      }
+    } catch (err) { showError(err); }
+  }
+
+  function handleDietChange(val: DietOption) {
+    setDietOption(val);
+    if (val === "vegan") {
+      void applyProfile({ ...profile, diet: "veg", allergens: Array.from(new Set([...profile.allergens, "dairy", "egg"])) });
+    } else {
+      void applyProfile({ ...profile, diet: val });
+    }
+  }
+
   function toggleAllergen(name: string) {
-    const exists = profile.allergens.includes(name);
-    const next = {
-      ...profile,
-      allergens: exists
-        ? profile.allergens.filter((a) => a !== name)
-        : [...profile.allergens, name],
-    };
-    void applyProfile(next);
+    const next = profile.allergens.includes(name)
+      ? profile.allergens.filter((a) => a !== name)
+      : [...profile.allergens, name];
+    void applyProfile({ ...profile, allergens: next });
+  }
+
+  function handleUseGps() {
+    if (!navigator.geolocation) { showError("Geolocation is not supported in this browser."); return; }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const city = nearestCity(pos.coords.latitude, pos.coords.longitude);
+        setAddress(`GPS (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)}) · ${city}`);
+        setLocating(false);
+        void applyProfile({ ...profile, city });
+      },
+      () => { setLocating(false); showError("Location permission denied. Pick a city manually."); },
+      { timeout: 8000 }
+    );
   }
 
   async function sendMessage(text: string) {
     if (!token || !text.trim() || sending) return;
     const userText = text.trim();
-    setInput("");
-    setSending(true);
-    setTab("chat");
-
+    setInput(""); setSending(true); setTab("chat");
     const asstId = `a-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, role: "user", content: userText, trace: [] },
       { id: asstId, role: "assistant", content: "", trace: [] },
     ]);
-
     try {
       await streamChat(token, userText, (event, data) => {
         if (event === "text_delta") {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === asstId ? { ...m, content: m.content + String(data.text || "") } : m
-            )
-          );
-        } else if (
-          event === "tool_start" ||
-          event === "tool_result" ||
-          event === "guardrail_blocked"
-        ) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === asstId
-                ? { ...m, trace: [...m.trace, { event, ...(data as object) } as TraceEvent] }
-                : m
-            )
-          );
+          setMessages((prev) => prev.map((m) => m.id === asstId ? { ...m, content: m.content + String(data.text || "") } : m));
+        } else if (event === "tool_start" || event === "tool_result" || event === "guardrail_blocked") {
+          setMessages((prev) => prev.map((m) => m.id === asstId ? { ...m, trace: [...m.trace, { event, ...(data as object) } as TraceEvent] } : m));
         } else if (event === "cart_updated") {
-          setCart(data as unknown as CartSnapshot);
-          setPreview(null);
+          setCart(data as unknown as CartSnapshot); setPreview(null);
+        } else if (event === "order_placed" && data.order_id) {
+          setActiveOrderId(String(data.order_id)); setOrderEvents([]); lastEventIdRef.current = 0;
         }
       });
-    } catch (e) {
-      showError(e);
-    } finally {
-      setSending(false);
-    }
+    } catch (e) { showError(e); } finally { setSending(false); }
   }
 
   async function handleSearchRestaurants(e?: React.FormEvent) {
     e?.preventDefault();
     if (!token) return;
     try {
-      const rs = await fetchRestaurants(token, { query: searchQuery, city: profile.city });
-      setRestaurants(rs);
+      setRestaurants(await fetchRestaurants(token, { query: searchQuery, city: profile.city }));
       setSelectedRest(null);
-    } catch (err) {
-      showError(err);
-    }
+      if (tab === "chat" || tab === "tracking") setTab("restaurants");
+    } catch (err) { showError(err); }
   }
 
   async function openRestaurant(rest: RestaurantCard) {
     if (!token) return;
     try {
       const data = await fetchMenu(token, rest.id);
-      setSelectedRest(data.restaurant);
-      setMenuDishes(data.dishes);
-    } catch (err) {
-      showError(err);
-    }
+      setSelectedRest(data.restaurant); setMenuDishes(data.dishes); setTab("restaurants");
+    } catch (err) { showError(err); }
   }
 
   async function handleAddDish(dish: DishItem) {
     if (!token) return;
-    const differentRest =
-      cart.restaurant_id && cart.restaurant_id !== dish.restaurant_id;
-    if (differentRest) {
-      const ok = window.confirm(
-        `Your cart has items from ${cart.restaurant_name}. Clear it and add ${dish.name}?`
-      );
-      if (!ok) return;
-    }
-    try {
-      const updated = await addCartItem(token, dish.id, 1, Boolean(differentRest));
-      setCart(updated);
-      setPreview(null);
-      setToast("");
-    } catch (err) {
-      showError(err);
-    }
+    try { setCart(await addCartItem(token, dish.id, 1, false)); setPreview(null); setToast(""); }
+    catch (err) { showError(err); }
   }
 
-  async function handleChangeCartQuantity(dishId: string, quantity: number) {
+  async function handleQtyChange(dishId: string, nextQty: number) {
     if (!token) return;
-    try {
-      const updated = await setCartItemQuantity(token, dishId, quantity);
-      setCart(updated);
-      setPreview(null);
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  async function handleIncrementCartItem(dishId: string) {
-    if (!token) return;
-    try {
-      const updated = await addCartItem(token, dishId, 1);
-      setCart(updated);
-      setPreview(null);
-    } catch (err) {
-      showError(err);
-    }
+    try { setCart(await setCartItemQuantity(token, dishId, nextQty)); setPreview(null); }
+    catch (err) { showError(err); }
   }
 
   async function handleClearCart() {
     if (!token) return;
-    try {
-      const updated = await clearCart(token);
-      setCart(updated);
-      setPreview(null);
-    } catch (err) {
-      showError(err);
-    }
+    try { setCart(await clearCart(token)); setPreview(null); }
+    catch (err) { showError(err); }
   }
 
   async function handlePreviewOrder() {
     if (!token) return;
-    try {
-      const p = await previewOrder(token);
-      setPreview(p);
-      setHighValAck(false);
-    } catch (err) {
-      showError(err);
-    }
+    try { setPreview(await previewOrder(token)); setHighValAck(false); }
+    catch (err) { showError(err); }
   }
 
   async function handlePlaceOrder() {
     if (!token || !preview) return;
     try {
-      const placed = await placeOrder(token, preview.confirmation_id, highValAck);
-      setPreview(null);
-      setHighValAck(false);
-      setCart(EMPTY_CART);
-      setActiveOrderId(placed.order_id);
-      setOrderEvents(placed.events || []);
-      lastEventIdRef.current = 0;
-      const mem = await fetchMemory(token);
-      setMemoryHint(mem.suggestion_prompt);
-    } catch (err) {
-      showError(err);
-    }
+      const res = await placeOrder(token, preview.confirmation_id, highValAck);
+      setActiveOrderId(res.order_id);
+      setOrderEvents(res.events || []);
+      lastEventIdRef.current = res.events?.length ? res.events[res.events.length - 1].id : 0;
+      setCart(EMPTY_CART); setPreview(null); setHighValAck(false); setTab("tracking");
+    } catch (err) { showError(err); }
   }
 
   async function handleCancelOrder() {
     if (!token || !activeOrderId) return;
-    try {
-      await cancelOrder(token, activeOrderId);
-    } catch (err) {
-      showError(err);
-    }
+    try { await cancelOrder(token, activeOrderId); }
+    catch (err) { showError(err); }
   }
 
-  const latestStatus = orderEvents[orderEvents.length - 1]?.status;
-  const canCancel = latestStatus === "PLACED" || latestStatus === "ACCEPTED";
-  const dietSelectValue =
-    profile.diet === "veg" &&
-    profile.allergens.includes("dairy") &&
-    profile.allergens.includes("egg")
-      ? "vegan"
-      : profile.diet;
+  const displayName = sessionMode === "user" && user ? user.name : "Demo User";
+  const displaySub = sessionMode === "user" && user ? user.email : "Isolated Demo Session";
+  const avatarInitial = displayName.slice(0, 1).toUpperCase();
+  const dishQtyInCart = (dishId: string) => cart.items.find((i) => i.dish_id === dishId)?.quantity || 0;
+  const latestStatus = orderEvents.length ? orderEvents[orderEvents.length - 1].status : activeOrderId ? "PLACED" : "";
+  const isCancelled = latestStatus === "CANCELLED";
+  const activeStepIdx = ORDER_STEPS.findIndex((s) => s.key === latestStatus);
+  const progressPct = activeStepIdx <= 0 ? 0 : (activeStepIdx / (ORDER_STEPS.length - 1)) * 100;
+  const etaMins = cart.eta_minutes || selectedRest?.eta_minutes || 25;
+  const headlineStatus = isCancelled
+    ? "Order cancelled"
+    : latestStatus === "DELIVERED"
+    ? "Delivered"
+    : latestStatus === "OUT_FOR_DELIVERY"
+    ? `Out for delivery · Arriving in ~${Math.max(5, Math.round(etaMins * 0.4))} mins`
+    : latestStatus === "PREPARING"
+    ? `Preparing your order · ~${etaMins} mins`
+    : latestStatus === "ACCEPTED"
+    ? `Restaurant accepted · ~${etaMins} mins`
+    : latestStatus === "PLACED"
+    ? `Order placed · Confirming with kitchen`
+    : "No active order yet";
+  const preparingCount = latestStatus === "PLACED" || latestStatus === "ACCEPTED" || latestStatus === "PREPARING" ? 1 : 0;
+  const outCount = latestStatus === "OUT_FOR_DELIVERY" ? 1 : 0;
 
-  return (
-    <>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <div className="brand-logo">T</div>
-            <div>
-              <div className="brand-title">Twiggy Genie</div>
-              <div className="brand-sub">AI Food Delivery · Remote MCP</div>
+  if (booting) return <div className="boot-screen">Loading Twiggy Genie…</div>;
+
+  if (!token) {
+    return (
+      <div className="auth-page">
+        <div className="auth-shell">
+          <div>
+            <div className="brand-row">
+              <div className="brand-mark">T</div>
+              <div>
+                <h1 className="auth-title">Twiggy Genie</h1>
+                <div className="brand-sub">AI Food Delivery · Remote MCP</div>
+              </div>
+            </div>
+            <p className="auth-pitch">
+              Order food naturally with chat or browse live menus — protected by code-enforced
+              diet & allergen guardrails and real-time delivery tracking.
+            </p>
+            <div className="feature-list">
+              <div className="feature-card">
+                <div className="feature-dot">✓</div>
+                <div><strong>Hard guardrails in code:</strong> blocks allergens, diet mismatches, closed restaurants, and orders over ₹2,000 without confirmation.</div>
+              </div>
+              <div className="feature-card">
+                <div className="feature-dot">⚡</div>
+                <div><strong>8-tool Remote MCP server:</strong> every chat action streams live tool calls and latencies.</div>
+              </div>
+              <div className="feature-card">
+                <div className="feature-dot">📦</div>
+                <div><strong>Live SSE tracking:</strong> Amazon-style step tracker updating in real time.</div>
+              </div>
             </div>
           </div>
 
-          <div className="profile-controls">
-            <select
-              className="control-select"
-              value={dietSelectValue}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v === "vegan") {
-                  const merged = Array.from(new Set([...profile.allergens, "dairy", "egg"]));
-                  void applyProfile({ ...profile, diet: "veg", allergens: merged });
-                } else {
-                  void applyProfile({ ...profile, diet: v as DietType });
-                }
-              }}
-            >
-              <option value="veg">🟢 Veg</option>
-              <option value="vegan">🌱 Vegan</option>
-              <option value="jain">🌿 Jain</option>
-              <option value="eggetarian">🟡 Eggetarian</option>
-              <option value="nonveg">🔴 Non-Veg</option>
-            </select>
-
-            <select
-              className="control-select"
-              value={profile.city}
-              onChange={(e) => void applyProfile({ ...profile, city: e.target.value })}
-            >
-              {CITIES.map((c) => (
-                <option key={c} value={c}>
-                  📍 {c}
-                </option>
-              ))}
-            </select>
-
-            {signedInUser ? (
-              <button className="btn-outline" onClick={handleLogout}>
-                👤 {signedInUser} · Log Out
+          <div className="auth-card">
+            <div className="auth-tabs">
+              <button type="button" className={`auth-tab ${authMode === "login" ? "active" : ""}`} onClick={() => { setAuthMode("login"); setErrors({}); }}>Log In</button>
+              <button type="button" className={`auth-tab ${authMode === "signup" ? "active" : ""}`} onClick={() => { setAuthMode("signup"); setErrors({}); }}>Sign Up</button>
+            </div>
+            {errors.form && <div className="alert-error">{errors.form}</div>}
+            <form onSubmit={handleAuthSubmit} noValidate className="form-stack">
+              {authMode === "signup" && (
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label>First Name <span className="req">*</span></label>
+                    <input type="text" autoComplete="given-name" value={firstName} onChange={(e) => setFirstName(e.target.value)}
+                      onBlur={() => setErrors((p) => ({ ...p, firstName: validateName(firstName, "First name", true) }))}
+                      placeholder="e.g. Dinesh" className={`input ${errors.firstName ? "invalid" : ""}`} />
+                    {errors.firstName && <p className="field-error">{errors.firstName}</p>}
+                  </div>
+                  <div className="field">
+                    <label>Last Name <span className="opt">(optional)</span></label>
+                    <input type="text" autoComplete="family-name" value={lastName} onChange={(e) => setLastName(e.target.value)}
+                      onBlur={() => setErrors((p) => ({ ...p, lastName: validateName(lastName, "Last name", false) }))}
+                      placeholder="e.g. Kumar" className={`input ${errors.lastName ? "invalid" : ""}`} />
+                    {errors.lastName && <p className="field-error">{errors.lastName}</p>}
+                  </div>
+                </div>
+              )}
+              <div className="field">
+                <label>Email</label>
+                <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                  onBlur={() => {
+                    const clean = email.trim().toLowerCase();
+                    setErrors((p) => ({ ...p, email: clean && !EMAIL_RE.test(clean) ? "Enter a valid email address." : undefined }));
+                  }}
+                  placeholder="you@example.com" className={`input ${errors.email ? "invalid" : ""}`} />
+                {errors.email && <p className="field-error">{errors.email}</p>}
+              </div>
+              <div className="field">
+                <label>Password</label>
+                <div className="pw-wrap">
+                  <input type={showPassword ? "text" : "password"} autoComplete={authMode === "signup" ? "new-password" : "current-password"}
+                    value={password} onChange={(e) => setPassword(e.target.value)}
+                    placeholder={authMode === "signup" ? "Min 8 chars, letter + number" : "Enter password"}
+                    className={`input ${errors.password ? "invalid" : ""}`} />
+                  <button type="button" className="pw-toggle" onClick={() => setShowPassword((v) => !v)}>{showPassword ? "Hide" : "Show"}</button>
+                </div>
+                {errors.password && <p className="field-error">{errors.password}</p>}
+                {authMode === "signup" && (
+                  <div className="pw-checks">
+                    <span className={pwHasLen ? "ok" : ""}>{pwHasLen ? "✓" : "○"} 8+ chars</span>
+                    <span className={pwHasLetter ? "ok" : ""}>{pwHasLetter ? "✓" : "○"} 1 letter</span>
+                    <span className={pwHasNumber ? "ok" : ""}>{pwHasNumber ? "✓" : "○"} 1 number</span>
+                  </div>
+                )}
+              </div>
+              {authMode === "signup" && (
+                <div className="field">
+                  <label>Confirm Password</label>
+                  <div className="pw-wrap">
+                    <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password"
+                      value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password" className={`input ${errors.confirmPassword ? "invalid" : ""}`} />
+                    <button type="button" className="pw-toggle" onClick={() => setShowConfirmPassword((v) => !v)}>{showConfirmPassword ? "Hide" : "Show"}</button>
+                  </div>
+                  {errors.confirmPassword && <p className="field-error">{errors.confirmPassword}</p>}
+                </div>
+              )}
+              <button type="submit" className="btn-primary" disabled={authLoading || demoLoading}>
+                {authLoading ? (authMode === "signup" ? "Creating account…" : "Signing in…") : authMode === "signup" ? "Create Account" : "Log In"}
               </button>
-            ) : (
-              <button className="btn-outline" onClick={() => setAuthOpen(true)}>
-                Sign In
-              </button>
-            )}
-
-            <button className="btn-primary" onClick={() => startSession()}>
-              {token ? "New Demo Session" : "Start Ordering"}
+            </form>
+            <div className="divider">or</div>
+            <button type="button" className="btn-secondary" style={{ width: "100%" }} disabled={demoLoading || authLoading} onClick={() => void handleStartDemo()}>
+              {demoLoading ? "Starting Demo Session…" : "Try Demo (No Sign Up)"}
             </button>
+            <p className="auth-foot">Creates a fresh isolated session via /api/eval/token</p>
           </div>
+        </div>
+      </div>
+    );
+  }
 
-          <div style={{ flex: "1 1 100%", display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <input
-              className="chat-input"
-              style={{ flex: 1, minWidth: 200, padding: "8px 12px", fontSize: 13 }}
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="Enter delivery address (e.g., Indiranagar 100ft Rd)"
-            />
-            <button className="btn-outline" onClick={handleUseGPS} disabled={locating}>
-              {locating ? "Locating…" : "📍 Use GPS"}
+  const trackingWidget = (
+    <div className="card amz-card">
+      <div className="amz-head">
+        <div>
+          <div className={`amz-headline ${isCancelled ? "cancelled" : latestStatus === "DELIVERED" ? "delivered" : ""}`}>
+            {headlineStatus}
+          </div>
+          <div className="amz-sub">
+            {activeOrderId ? (
+              <>Order <strong>#{activeOrderId.slice(0, 8)}</strong> · Delivering to <strong>{address}</strong></>
+            ) : (
+              <>Add a dish and place an order to track every step live to <strong>{address}</strong>.</>
+            )}
+          </div>
+        </div>
+        {activeOrderId && latestStatus !== "DELIVERED" && !isCancelled && (
+          <button className="btn-ghost" onClick={() => void handleCancelOrder()}>Cancel Order</button>
+        )}
+      </div>
+      <div className="amz-bar-wrap">
+        <div className="amz-track">
+          <div className={`amz-track-fill ${isCancelled ? "cancelled" : ""}`} style={{ width: `${isCancelled ? 100 : progressPct}%` }} />
+        </div>
+        <div className="amz-steps">
+          {ORDER_STEPS.map((s, idx) => {
+            const done = !isCancelled && activeStepIdx >= idx;
+            const current = !isCancelled && activeStepIdx === idx;
+            return (
+              <div key={s.key} className="amz-step">
+                <div className={`amz-node ${done ? "done" : ""} ${current ? "current" : ""}`}>{done ? "✓" : ""}</div>
+                <span className={`amz-step-label ${current ? "current" : done ? "done" : ""}`}>{s.label}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {orderEvents.length > 0 && (
+        <div className="amz-history">
+          {[...orderEvents].reverse().map((ev, idx) => (
+            <div key={ev.id} className="amz-hist-row">
+              <div className="amz-hist-rail">
+                <span className={`amz-hist-dot ${idx === 0 ? "latest" : ""}`} />
+                {idx < orderEvents.length - 1 && <span className="amz-hist-line" />}
+              </div>
+              <div className="amz-hist-body">
+                <div className="amz-hist-title">
+                  <span>{ev.status.replace(/_/g, " ")}</span>
+                  <span className="amz-hist-time">{formatTime(ev.timestamp)}</span>
+                </div>
+                <div className="amz-hist-note">{ev.note}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const navItems: { id: NavTab; icon: string; label: string }[] = [
+    { id: "home", icon: "🏠", label: "Home" },
+    { id: "chat", icon: "✨", label: "Genie Chat" },
+    { id: "restaurants", icon: "🍽️", label: "Restaurants" },
+    { id: "tracking", icon: "📦", label: "Orders & Tracking" },
+  ];
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-brand">
+          <button
+            className="sidebar-burger"
+            onClick={() => setSidebarOpen((o) => !o)}
+            title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+          >
+            ☰
+          </button>
+          <div className="brand-mark sm">T</div>
+          <div>
+            <div className="topbar-brand-name">Twiggy Genie</div>
+            <div className="brand-sub">Remote MCP</div>
+          </div>
+        </div>
+
+        <div className="topbar-right">
+          <select className="select-pill" value={dietOption} onChange={(e) => handleDietChange(e.target.value as DietOption)}>
+            <option value="veg">Veg</option>
+            <option value="vegan">Vegan</option>
+            <option value="jain">Jain</option>
+            <option value="eggetarian">Eggetarian</option>
+            <option value="nonveg">Non-Veg</option>
+          </select>
+          <select className="select-pill" value={profile.city} onChange={(e) => { const c = e.target.value; setAddress(`Central ${c}`); void applyProfile({ ...profile, city: c }); }}>
+            {CITIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+
+          {/* Top-right Avatar Dropdown Menu */}
+          <div className="profile-menu-wrap" ref={menuRef}>
+            <button className="avatar-trigger" onClick={() => setProfileMenuOpen((v) => !v)}>
+              <div className="avatar-circle">{avatarInitial}</div>
+              <span className="avatar-name">{displayName}</span>
+              <span className="caret">▾</span>
             </button>
+
+            {profileMenuOpen && (
+              <div className="profile-dropdown">
+                <div className="dropdown-head">
+                  <div className="dropdown-name">{displayName}</div>
+                  <div className="dropdown-sub">{displaySub}</div>
+                </div>
+                <div className="dropdown-divider" />
+                {sessionMode === "demo" && (
+                  <button className="dropdown-item" onClick={() => void handleStartDemo()}>
+                    🔄 New Demo Session
+                  </button>
+                )}
+                <button className="dropdown-item" onClick={() => { setProfileMenuOpen(false); setTab("tracking"); }}>
+                  📦 Orders & Tracking
+                </button>
+                <div className="dropdown-divider" />
+                <button className="dropdown-item danger" onClick={requestLogout}>
+                  ⎋ {sessionMode === "demo" ? "Exit Demo / Sign In" : "Log Out"}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
-      <main className="shell">
-        <section>
-          <div className="allergen-row">
-            <span className="allergen-label">Allergens to block:</span>
-            {ALLERGEN_OPTIONS.map((a) => (
+      <div className={`workspace ${sidebarOpen ? "sidebar-expanded" : "sidebar-collapsed"}`}>
+        {/* Retractable Dashboard Sidebar */}
+        <aside className={`sidebar-panel ${sidebarOpen ? "open" : "collapsed"}`}>
+          <div className="sidebar-top">
+            <div className="sidebar-section-head">
+              {sidebarOpen && <span className="sidebar-label">MENU</span>}
               <button
-                key={a}
-                className={`chip ${profile.allergens.includes(a) ? "selected" : ""}`}
-                onClick={() => toggleAllergen(a)}
+                className="collapse-btn"
+                onClick={() => setSidebarOpen((o) => !o)}
+                title={sidebarOpen ? "Collapse" : "Expand"}
               >
-                {profile.allergens.includes(a) ? `✕ ${a}` : `+ ${a}`}
+                {sidebarOpen ? "◀" : "▶"}
               </button>
-            ))}
+            </div>
+
+            <nav className="sidebar-nav">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  className={`sidebar-item ${tab === item.id ? "active" : ""}`}
+                  onClick={() => setTab(item.id)}
+                  title={!sidebarOpen ? item.label : undefined}
+                >
+                  <span className="sidebar-icon">{item.icon}</span>
+                  {sidebarOpen && <span className="sidebar-text">{item.label}</span>}
+                </button>
+              ))}
+            </nav>
           </div>
 
-          {toast && <div className="toast">🛡 {toast}</div>}
-
-          <div className="tab-bar">
-            <button
-              className={`tab-btn ${tab === "chat" ? "active" : ""}`}
-              onClick={() => setTab("chat")}
-            >
-              Genie AI Chat
-            </button>
-            <button
-              className={`tab-btn ${tab === "explore" ? "active" : ""}`}
-              onClick={() => setTab("explore")}
-            >
-              Explore Restaurants ({restaurants.length})
-            </button>
-          </div>
-
-          {tab === "chat" ? (
-            <div className="card chat-panel">
-              <div className="chat-header">
-                <span className="chat-title">Twiggy Genie Assistant</span>
-                <span className="chat-status">
-                  {token ? "● Connected to /mcp" : "○ Start a session"}
-                </span>
+          <div className="sidebar-bottom">
+            {sidebarOpen ? (
+              <div className="sidebar-user-card">
+                <div className="avatar-circle">{avatarInitial}</div>
+                <div className="sidebar-user-meta">
+                  <div className="sidebar-user-name">{displayName}</div>
+                  <div className="sidebar-user-sub">{profile.city} · {dietOption}</div>
+                </div>
               </div>
+            ) : (
+              <div className="avatar-circle" style={{ margin: "0 auto 10px" }} title={displayName}>
+                {avatarInitial}
+              </div>
+            )}
 
-              <div className="chat-body">
-                {!token && (
-                  <div className="empty-state">
-                    <strong>Sign In</strong> to save your profile and order history, or click{" "}
-                    <strong>Start Ordering</strong> for an instant demo session.
-                  </div>
-                )}
+            <button
+              className="sidebar-item logout"
+              onClick={requestLogout}
+              title={sessionMode === "demo" ? "Exit Demo / Sign In" : "Log Out"}
+            >
+              <span className="sidebar-icon">⎋</span>
+              {sidebarOpen && (
+                <span className="sidebar-text">
+                  {sessionMode === "demo" ? "Exit Demo" : "Log Out"}
+                </span>
+              )}
+            </button>
+          </div>
+        </aside>
 
-                {messages.map((m) => (
-                  <div key={m.id} className={`bubble-row ${m.role}`}>
-                    <div className={`bubble ${m.role}`}>
-                      {m.content
-                        ? m.role === "assistant"
-                          ? renderChatText(m.content)
-                          : m.content
-                        : sending && m.role === "assistant"
-                        ? "Thinking…"
-                        : ""}
+        <main className="main-col">
+          {toast && <div className="alert-error" style={{ marginBottom: 0 }}>{toast}</div>}
+          <div className="search-row">
+            <form className="search-box" onSubmit={handleSearchRestaurants}>
+              <span>🔍</span>
+              <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search restaurants or dishes..." />
+              <button type="submit" className="btn-add">Search</button>
+            </form>
+            <div className="gps-box">
+              <span>📍</span>
+              <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Delivery address" />
+              <button type="button" className="btn-ghost" disabled={locating} onClick={handleUseGps}>{locating ? "…" : "GPS"}</button>
+            </div>
+          </div>
+
+          <div className="chip-bar">
+            <span className="chip-label">Allergens to block:</span>
+            {ALLERGEN_OPTIONS.map((a) => {
+              const blocked = profile.allergens.includes(a);
+              return (
+                <button key={a} onClick={() => toggleAllergen(a)} className={`allergen-chip ${blocked ? "blocked" : ""}`}>
+                  {blocked ? `× ${a}` : `+ ${a}`}
+                </button>
+              );
+            })}
+          </div>
+
+          {tab === "home" && (
+            <>
+              <div className="kpi-grid">
+                <div className="kpi-card">
+                  <div><div className="kpi-num">{String(preparingCount).padStart(2, "0")}</div><div className="kpi-label">Preparing</div><div className="kpi-sub">Active kitchen orders</div></div>
+                  <div className="kpi-icon">🍕</div>
+                </div>
+                <div className="kpi-card">
+                  <div><div className="kpi-num">{String(outCount).padStart(2, "0")}</div><div className="kpi-label">Out for Delivery</div><div className="kpi-sub">Live SSE tracked</div></div>
+                  <div className="kpi-icon">🛵</div>
+                </div>
+                <div className="kpi-card">
+                  <div><div className="kpi-num">{String(completedCount).padStart(2, "0")}</div><div className="kpi-label">Delivered</div><div className="kpi-sub">Completed orders</div></div>
+                  <div className="kpi-icon">🛍️</div>
+                </div>
+              </div>
+              {trackingWidget}
+              <div className="card">
+                <div className="card-head">
+                  <h3 className="card-title">Popular Safe Restaurants</h3>
+                  <button className="btn-add" onClick={() => setTab("chat")}>✨ Ask Genie</button>
+                </div>
+                <div className="items-grid">
+                  {restaurants.map((r) => (
+                    <div key={r.id} className="item-card">
+                      <div>
+                        <div className="item-top"><span className="rating-tag"><span className="rating-star">★</span> {r.rating}</span><span>~{r.eta_minutes} min</span></div>
+                        <div className="item-art" style={{ marginTop: 8 }}>{cuisineEmoji(r.cuisine)}</div>
+                        <p className="item-name" style={{ marginTop: 10 }}>{r.name}</p>
+                        <div className="item-meta">{r.cuisine} · {r.compatible_dish_count} safe dishes</div>
+                      </div>
+                      <div className="item-foot">
+                        <span className="item-price">From ₹{r.min_compatible_price}</span>
+                        <button className="btn-add" onClick={() => void openRestaurant(r)}>Menu</button>
+                      </div>
                     </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "chat" && (
+            <div className="card chat-card">
+              <div className="chat-head">
+                <div className="card-title">✨ Twiggy Genie Assistant</div>
+                <div className="status-online">● Connected to /mcp</div>
+              </div>
+              <div className="chat-scroll">
+                {messages.map((m) => (
+                  <div key={m.id} className={`msg-row ${m.role}`}>
+                    <div className="msg-bubble">{m.role === "assistant" ? renderChatText(m.content || "…") : m.content}</div>
                     {m.trace.length > 0 && (
                       <div className="trace-row">
-                        {m.trace.map((t, idx) => (
-                          <span key={idx} className={`trace-pill ${t.event}`}>
-                            {t.event === "tool_start" && `→ ${t.tool}`}
-                            {t.event === "tool_result" && `✓ ${t.tool} (${t.latency_ms}ms)`}
-                            {t.event === "guardrail_blocked" && `🛡 ${t.code}`}
-                          </span>
-                        ))}
+                        {m.trace.map((t, idx) => {
+                          const isFallback = t.tool === "llm_fallback";
+                          const cls = isFallback ? "fallback" : t.event === "guardrail_blocked" ? "blocked" : t.event === "tool_result" ? "result" : "start";
+                          const prefix = isFallback ? "⚠ " : t.event === "guardrail_blocked" ? "⊘ " : t.event === "tool_result" ? "✓ " : "→ ";
+                          return <span key={idx} className={`trace-pill ${cls}`}>{prefix}{t.tool}{t.latency_ms !== undefined ? ` (${t.latency_ms}ms)` : ""}</span>;
+                        })}
                       </div>
                     )}
                   </div>
                 ))}
                 <div ref={chatEndRef} />
               </div>
-
-              {token && (
-                <div className="quick-prompts">
-                  {memoryHint && (
-                    <button className="quick-btn" onClick={() => sendMessage("order my usual")}>
-                      {memoryHint}
-                    </button>
-                  )}
-                  {QUICK_PROMPTS.map((q) => (
-                    <button key={q} className="quick-btn" onClick={() => sendMessage(q)}>
-                      {q}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <form
-                className="chat-input-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  sendMessage(input);
-                }}
-              >
-                <input
-                  className="chat-input"
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  placeholder='Ask e.g. "spicy under 300 in 30 minutes" or "show my cart"'
-                  disabled={!token || sending}
-                />
-                <button className="btn-primary" type="submit" disabled={!token || sending}>
-                  Send
-                </button>
+              <div className="prompt-strip">
+                {(memoryHint ? [memoryHint, ...QUICK_PROMPTS] : QUICK_PROMPTS).map((p) => (
+                  <button key={p} className="prompt-chip" onClick={() => void sendMessage(p)}>{p}</button>
+                ))}
+              </div>
+              <form className="chat-form" onSubmit={(e) => { e.preventDefault(); void sendMessage(input); }}>
+                <input className="input" value={input} onChange={(e) => setInput(e.target.value)} placeholder='Ask e.g. "spicy under 300 in 30 minutes" or "show my cart"' />
+                <button type="submit" className="btn-primary" disabled={sending}>{sending ? "…" : "Send"}</button>
               </form>
             </div>
-          ) : selectedRest ? (
-            <div className="card menu-panel">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          )}
+
+          {tab === "restaurants" && (
+            <div className="card">
+              {selectedRest ? (
                 <div>
-                  <h3 style={{ margin: "0 0 4px" }}>{selectedRest.name}</h3>
-                  <div style={{ fontSize: 13, color: "#686b78" }}>
-                    {selectedRest.cuisine} · ★ {selectedRest.rating} · {selectedRest.open_hours}
+                  <div className="card-head">
+                    <div>
+                      <button className="btn-ghost" style={{ marginBottom: 8 }} onClick={() => setSelectedRest(null)}>← All Restaurants</button>
+                      <h3 className="card-title">{selectedRest.name}</h3>
+                      <div className="item-meta">{selectedRest.cuisine} · ★{selectedRest.rating} · ~{selectedRest.eta_minutes} min</div>
+                    </div>
+                  </div>
+                  <div className="items-grid">
+                    {menuDishes.map((d) => {
+                      const qty = dishQtyInCart(d.id);
+                      return (
+                        <div key={d.id} className="item-card">
+                          <div>
+                            <div className="item-top"><span className="rating-tag"><span className="rating-star">★</span> {d.rating}</span><span>{d.veg_type}</span></div>
+                            <div className="item-art" style={{ marginTop: 8 }}>{cuisineEmoji(selectedRest.cuisine)}</div>
+                            <p className="item-name" style={{ marginTop: 10 }}>{d.name}</p>
+                            <div className="item-meta">{d.allergens.length > 0 ? `Allergens: ${d.allergens.join(", ")}` : "Allergen-free"}</div>
+                            {!d.is_safe_for_user && <div className="field-error">Blocked by profile guardrails</div>}
+                          </div>
+                          <div className="item-foot">
+                            <span className="item-price">₹{d.price}</span>
+                            {qty > 0 ? (
+                              <div className="qty-stepper">
+                                <button onClick={() => void handleQtyChange(d.id, qty - 1)}>−</button>
+                                <span>{qty}</span>
+                                <button onClick={() => void handleQtyChange(d.id, qty + 1)}>+</button>
+                              </div>
+                            ) : (
+                              <button className="btn-add" disabled={!d.is_safe_for_user} onClick={() => void handleAddDish(d)}>+ Add</button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-                <button className="btn-outline" onClick={() => setSelectedRest(null)}>
-                  ← Back
-                </button>
-              </div>
-              {selectedRest.untrusted_content_sanitized && (
-                <div className="preview-box">
-                  🛡 Untrusted prompt-injection text in this restaurant's description was automatically stripped.
-                </div>
-              )}
-              <div style={{ marginTop: 12 }}>
-                {menuDishes.map((d) => {
-                  const qty = cart.items.find((i) => i.dish_id === d.id)?.quantity || 0;
-                  return (
-                    <div key={d.id} className="dish-row">
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: 14 }}>
-                          <span className={`diet-square ${d.veg_type}`} />
-                          {d.name}
-                          {d.jain_friendly && (
-                            <span className="safe-tag" style={{ marginLeft: 8 }}>
-                              Jain
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: 12, color: "#686b78", marginTop: 3 }}>
-                          ₹{d.price} · ~{d.eta_minutes} min · Spice {d.spice_level}/5
-                          {d.allergens.length > 0 && ` · Contains: ${d.allergens.join(", ")}`}
-                        </div>
-                      </div>
-                      {qty > 0 ? (
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <button
-                            className="btn-outline"
-                            style={{ padding: "2px 8px", fontSize: 14 }}
-                            aria-label={`Remove one ${d.name}`}
-                            onClick={() => handleChangeCartQuantity(d.id, qty - 1)}
-                          >
-                            −
-                          </button>
-                          <strong>{qty}</strong>
-                          <button
-                            className="btn-outline"
-                            style={{ padding: "2px 8px", fontSize: 14 }}
-                            aria-label={`Add one ${d.name}`}
-                            disabled={!d.is_safe_for_user}
-                            onClick={() => handleAddDish(d)}
-                          >
-                            +
-                          </button>
-                        </div>
-                      ) : d.is_safe_for_user ? (
-                        <button className="btn-add" onClick={() => handleAddDish(d)}>
-                          ADD +
-                        </button>
-                      ) : (
-                        <span className="trace-pill guardrail_blocked">
-                          Blocked ({!d.diet_ok ? "diet" : d.allergen_conflicts.join(", ")})
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <div>
-              <form className="explore-search" onSubmit={handleSearchRestaurants}>
-                <input
-                  className="chat-input"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={`Search safe restaurants in ${profile.city}...`}
-                  disabled={!token}
-                />
-                <button className="btn-primary" type="submit" disabled={!token}>
-                  Search
-                </button>
-              </form>
-
-              {!token ? (
-                <div className="card empty-state">
-                  Click <strong>Start Ordering</strong> or <strong>Sign In</strong> to browse live safe restaurants.
-                </div>
-              ) : restaurants.length === 0 ? (
-                <div className="card empty-state">
-                  No open restaurants in {profile.city} matched your current diet &amp; allergen filters.
-                </div>
               ) : (
-                <div className="restaurant-grid">
-                  {restaurants.map((r, i) => (
-                    <div key={r.id} className="rest-card" onClick={() => openRestaurant(r)}>
-                      <div className={`rest-banner alt-${i % 4}`}>
-                        <span className="rating-badge">★ {r.rating}</span>
-                        <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.95 }}>
-                          {r.eta_minutes} mins · From ₹{r.min_compatible_price}
-                        </span>
+                <div>
+                  <div className="card-head"><h3 className="card-title">Safe Restaurants ({restaurants.length})</h3></div>
+                  <div className="items-grid">
+                    {restaurants.map((r) => (
+                      <div key={r.id} className="item-card">
+                        <div>
+                          <div className="item-top"><span className="rating-tag"><span className="rating-star">★</span> {r.rating}</span><span>~{r.eta_minutes} min</span></div>
+                          <div className="item-art" style={{ marginTop: 8 }}>{cuisineEmoji(r.cuisine)}</div>
+                          <p className="item-name" style={{ marginTop: 10 }}>{r.name}</p>
+                          <div className="item-meta">{r.cuisine} · {r.compatible_dish_count} safe dishes</div>
+                        </div>
+                        <div className="item-foot">
+                          <span className="item-price">From ₹{r.min_compatible_price}</span>
+                          <button className="btn-add" onClick={() => void openRestaurant(r)}>Menu</button>
+                        </div>
                       </div>
-                      <div className="rest-body">
-                        <h4 className="rest-name">{r.name}</h4>
-                        <p className="rest-meta">
-                          {r.cuisine} · {r.city}
-                        </p>
-                        <span className="safe-tag">
-                          {r.compatible_dish_count} safe dishes
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
           )}
-        </section>
 
-        <aside className="sidebar">
-          <div className="card sidebar-card">
-            <div className="sidebar-title">
-              <span>Live Cart</span>
-              {cart.items.length > 0 && (
-                <button className="btn-outline" style={{ padding: "4px 9px", fontSize: 11 }} onClick={handleClearCart}>
-                  Clear
-                </button>
-              )}
+          {tab === "tracking" && trackingWidget}
+        </main>
+
+        <aside className="right-col">
+          <div className="card">
+            <div className="card-head">
+              <h3 className="card-title">🛒 Live Cart ({cart.item_count})</h3>
+              {cart.items.length > 0 && <button className="btn-ghost" onClick={() => void handleClearCart()}>Clear</button>}
             </div>
-
+            <div className="deliver-pill" style={{ marginBottom: 12 }}>Deliver to: <strong>{address}</strong></div>
             {cart.items.length === 0 ? (
-              <div className="empty-state" style={{ padding: "14px 4px" }}>
-                Your cart is empty. Add dishes from Explore or ask Genie.
-              </div>
+              <p className="muted-text">Your cart is empty. Add dishes from Restaurants or ask Genie.</p>
             ) : (
-              <>
-                <div style={{ fontSize: 13, fontWeight: 700, color: "#fc8019", marginBottom: 6 }}>
-                  {cart.restaurant_name}
-                </div>
+              <div className="order-box">
+                <div style={{ fontSize: 12, fontWeight: 700 }}>{cart.restaurant_name}</div>
                 {cart.items.map((item) => (
-                  <div key={item.dish_id} className="cart-item">
-                    <span style={{ flex: 1, minWidth: 0 }}>{item.name}</span>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <button
-                        className="btn-outline"
-                        style={{ padding: "2px 8px", fontSize: 14 }}
-                        aria-label={`Remove one ${item.name}`}
-                        onClick={() => handleChangeCartQuantity(item.dish_id, item.quantity - 1)}
-                      >
-                        −
-                      </button>
-                      <strong>{item.quantity}</strong>
-                      <button
-                        className="btn-outline"
-                        style={{ padding: "2px 8px", fontSize: 14 }}
-                        aria-label={`Add one ${item.name}`}
-                        onClick={() => handleIncrementCartItem(item.dish_id)}
-                      >
-                        +
-                      </button>
+                  <div key={item.dish_id} className="order-item">
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{item.name}</div>
+                      <div className="item-meta">{item.quantity}x · ₹{item.unit_price}</div>
                     </div>
-                    <span style={{ minWidth: 46, textAlign: "right" }}>₹{item.subtotal}</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div className="qty-stepper">
+                        <button onClick={() => void handleQtyChange(item.dish_id, item.quantity - 1)}>−</button>
+                        <span>{item.quantity}</span>
+                        <button onClick={() => void handleQtyChange(item.dish_id, item.quantity + 1)}>+</button>
+                      </div>
+                      <strong style={{ minWidth: 42, textAlign: "right" }}>₹{item.subtotal}</strong>
+                    </div>
                   </div>
                 ))}
-                <div className="cart-total">
-                  <span>To Pay</span>
+                <div style={{ borderTop: "1px solid var(--border)", paddingTop: 8, display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 800 }}>
+                  <span>Total (~{cart.eta_minutes}m)</span>
                   <span>₹{cart.total_amount}</span>
                 </div>
-                <div style={{ fontSize: 12, color: "#686b78", marginTop: 4 }}>
-                  Estimated delivery: ~{cart.eta_minutes} mins
-                </div>
-                <div style={{ fontSize: 12, color: "#686b78", marginTop: 2 }}>
-                  <strong>Deliver to:</strong> {address}
-                </div>
-
                 {!preview ? (
-                  <button
-                    className="btn-primary"
-                    style={{ width: "100%", marginTop: 12 }}
-                    onClick={handlePreviewOrder}
-                  >
-                    Preview Order
-                  </button>
+                  <button className="btn-primary" onClick={() => void handlePreviewOrder()}>Preview Order</button>
                 ) : (
                   <div className="preview-box">
-                    <div style={{ fontWeight: 800, marginBottom: 4 }}>Confirm Order</div>
-                    <div>ID: <code>{preview.confirmation_id.slice(0, 14)}…</code></div>
-                    <div>Deliver to: {address || preview.delivery_address}</div>
+                    <strong>Confirm #{preview.confirmation_id.slice(0, 8)}</strong>
                     {preview.requires_high_value_confirm && (
-                      <label style={{ display: "flex", gap: 6, marginTop: 8, fontWeight: 700, color: "#9a3412" }}>
-                        <input
-                          type="checkbox"
-                          checked={highValAck}
-                          onChange={(e) => setHighValAck(e.target.checked)}
-                        />
-                        Confirm order above ₹2,000
+                      <label style={{ display: "flex", gap: 6, fontSize: 11 }}>
+                        <input type="checkbox" checked={highValAck} onChange={(e) => setHighValAck(e.target.checked)} />
+                        Over ₹2,000 — I confirm placing this order.
                       </label>
                     )}
-                    <button
-                      className="btn-primary"
-                      style={{ width: "100%", marginTop: 10 }}
-                      disabled={preview.requires_high_value_confirm && !highValAck}
-                      onClick={handlePlaceOrder}
-                    >
-                      Place Order · ₹{cart.total_amount}
+                    <button className="btn-primary" disabled={preview.requires_high_value_confirm && !highValAck} onClick={() => void handlePlaceOrder()}>
+                      Confirm & Place Order
                     </button>
                   </div>
                 )}
-              </>
+              </div>
             )}
           </div>
 
-          <div className="card sidebar-card">
-            <div className="sidebar-title">
-              <span>Live Order Tracker</span>
-              {canCancel && (
-                <button className="btn-outline" style={{ padding: "4px 9px", fontSize: 11 }} onClick={handleCancelOrder}>
-                  Cancel
-                </button>
-              )}
+          <div className="card">
+            <div className="card-head">
+              <h3 className="card-title">Recent Order Updates</h3>
+              {activeOrderId && <button className="btn-ghost" onClick={() => void handleCancelOrder()}>Cancel</button>}
             </div>
-
             {orderEvents.length === 0 ? (
-              <div className="empty-state" style={{ padding: "14px 4px" }}>
-                Place an order to watch live status updates stream in real time.
-              </div>
+              <p className="muted-text">Place an order to watch live SSE status updates stream here.</p>
             ) : (
-              <div>
+              <div className="timeline">
                 {orderEvents.map((ev) => (
-                  <div key={ev.id} className="timeline-step">
-                    <span
-                      className={`timeline-dot ${
-                        ev.status === "DELIVERED"
-                          ? "done"
-                          : ev.status === "CANCELLED"
-                          ? "cancelled"
-                          : ""
-                      }`}
-                    />
-                    <div style={{ fontSize: 13 }}>
-                      <div style={{ fontWeight: 800 }}>{ev.status.replaceAll("_", " ")}</div>
-                      <div style={{ color: "#686b78", fontSize: 12 }}>{ev.note}</div>
-                    </div>
+                  <div key={ev.id} className="timeline-item">
+                    <div className="timeline-status">{ev.status.replace(/_/g, " ")}</div>
+                    <div className="timeline-note">{ev.note}</div>
                   </div>
                 ))}
               </div>
             )}
           </div>
         </aside>
-      </main>
+      </div>
 
-      {authOpen && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.45)",
-            display: "grid",
-            placeItems: "center",
-            zIndex: 50,
-            padding: 16,
-          }}
-          onClick={() => setAuthOpen(false)}
-        >
-          <form
-            className="card"
-            style={{ width: "100%", maxWidth: 380, padding: 22, display: "grid", gap: 10 }}
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleAuthSubmit}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0 }}>
-                {authMode === "login" ? "Log in to Twiggy Genie" : "Create your account"}
-              </h3>
-              <button
-                type="button"
-                className="btn-outline"
-                style={{ padding: "2px 8px", fontSize: 12 }}
-                onClick={() => setAuthOpen(false)}
-              >
-                ✕
+      {/* Logout Confirmation Modal */}
+      {logoutModalOpen && (
+        <div className="modal-backdrop" onClick={() => setLogoutModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 className="modal-title">
+              {sessionMode === "demo" ? "Exit Demo Session?" : "Log out of Twiggy Genie?"}
+            </h3>
+            <p className="modal-text">
+              {sessionMode === "demo"
+                ? "Your demo cart and session will be cleared and you’ll return to the sign-in page."
+                : "You’ll be returned to the sign-in page. Your account and preferences stay saved."}
+            </p>
+            <div className="modal-actions">
+              <button className="btn-ghost" onClick={() => setLogoutModalOpen(false)}>Cancel</button>
+              <button className="btn-danger" onClick={performLogout}>
+                {sessionMode === "demo" ? "Exit Demo" : "Log Out"}
               </button>
             </div>
-
-            {authMode === "signup" && (
-              <input
-                className="chat-input"
-                placeholder="Full name"
-                value={authName}
-                onChange={(e) => setAuthName(e.target.value)}
-                required
-              />
-            )}
-            <input
-              className="chat-input"
-              type="email"
-              placeholder="Email address"
-              value={authEmail}
-              onChange={(e) => setAuthEmail(e.target.value)}
-              required
-            />
-            <input
-              className="chat-input"
-              type="password"
-              placeholder="Password (min 6 chars)"
-              value={authPass}
-              onChange={(e) => setAuthPass(e.target.value)}
-              minLength={6}
-              required
-            />
-
-            <button className="btn-primary" type="submit" disabled={authBusy}>
-              {authBusy ? "Please wait…" : authMode === "login" ? "Log In" : "Sign Up"}
-            </button>
-            <button
-              type="button"
-              className="btn-outline"
-              onClick={() => setAuthMode(authMode === "login" ? "signup" : "login")}
-            >
-              {authMode === "login" ? "Need an account? Sign Up" : "Have an account? Log In"}
-            </button>
-          </form>
+          </div>
         </div>
       )}
-    </>
+    </div>
   );
 }
