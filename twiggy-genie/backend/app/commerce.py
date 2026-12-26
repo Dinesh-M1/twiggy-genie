@@ -347,7 +347,13 @@ def set_cart_item_quantity(db: Session, user: User, dish_id: str, quantity: int)
         db.delete(current)
     else:
         dish = db.get(Dish, current.dish_id)
-        if dish:
+        if dish is None:
+            raise PolicyError("NOT_FOUND", f"Dish '{dish_id}' not found.")
+        if quantity > current.quantity:
+            restaurant = db.get(Restaurant, dish.restaurant_id)
+            if restaurant is None:
+                raise PolicyError("NOT_FOUND", f"Restaurant '{dish.restaurant_id}' not found.")
+            check_restaurant_open(restaurant)
             check_dish_allowed_for_user(user, dish)
         current.quantity = quantity
     db.commit()

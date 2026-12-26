@@ -85,6 +85,10 @@ class CartAddRequest(BaseModel):
     replace_cart: bool = False
 
 
+class CartQuantityRequest(BaseModel):
+    quantity: int = Field(ge=0, le=50)
+
+
 class PlaceOrderRequest(BaseModel):
     confirmation_id: str
     high_value_confirmed: bool = False
@@ -284,6 +288,19 @@ def add_cart_item(
         return commerce.add_to_cart(
             db, user, payload.dish_id, quantity=payload.quantity, replace_cart=payload.replace_cart
         )
+    except PolicyError as exc:
+        raise _policy_http_error(exc)
+
+
+@app.patch("/api/cart/items/{dish_id}")
+def update_cart_item_quantity(
+    dish_id: str,
+    payload: CartQuantityRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return commerce.set_cart_item_quantity(db, user, dish_id, payload.quantity)
     except PolicyError as exc:
         raise _policy_http_error(exc)
 

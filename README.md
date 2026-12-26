@@ -11,7 +11,7 @@ A deeper, not bigger, implementation of Twiggy's commerce API, remote Streamable
 | **M1** Auth & Profile | `backend/app/auth.py`, `backend/app/schemas.py` | `scrypt` password hashes; opaque bearer tokens stored as **SHA-256 hashes**; supports all 4 diet tiers (`veg`, `jain`, `eggetarian`, `nonveg`). |
 | **M2** Commerce API & Simulator | `backend/app/commerce.py`, `backend/app/simulator.py` | Exact dataset IDs (`R001`–`R120`, `D0001`–`D3000`), Haversine ETA (`prep_minutes + ceil(km × 3) + 5`), strict `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` state machine (cancel allowed only in `PLACED`/`ACCEPTED`). |
 | **M3** Remote MCP Server | `backend/app/mcp_server.py` | Official MCP Python SDK v2 (`MCPServer`, Streamable HTTP at `/mcp`, `stateless_http=True`), Bearer auth injects `user_id` via `ContextVar` (never an LLM argument), explicit `MCP_ALLOWED_HOSTS` allowlist. |
-| **M4** Genie Agent | `backend/app/agent.py`, `frontend/src/App.tsx` | Talks exclusively to `/mcp` (no DB shortcuts); single clarifying question on ambiguous requests; mandatory `preview_order` before `place_order`. |
+| **M4** Genie Agent | `backend/app/agent.py`, `frontend/src/App.tsx` | Talks exclusively to `/mcp` (no DB shortcuts); one clarifying question on ambiguous requests; includes database-supported cuisines in LLM context; limits restaurant searches to two per turn; mandatory `preview_order` before `place_order`. |
 | **M5** Guardrails in Code | `backend/app/policy.py`, `backend/app/sanitize.py` | Diet matrix + allergen alias normalization (fail-closed on `None`), closed-restaurant + overnight IST `open_hours` (`18:00-02:00`), SHA-256 `cart_hash` single-use confirmation binding with `SELECT ... FOR UPDATE`, >₹2,000 re-confirmation gate, prompt-injection sanitizer across all 8 injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`). |
 | **M6** Eval Harness | `evals/run_evals.py` | Runs all 40 intents from `intents.json` + custom adversarial checks (`eggetarian`, closed `R013`, all 3 injection templates). |
 | **G1** Streaming Tool Trace | `POST /api/chat` (`backend/app/agent.py`) | Typed SSE events (`text_delta`, `tool_start`, `tool_result`, `guardrail_blocked`, `cart_updated`, `done`) persisted in `chat_messages`. |
@@ -77,6 +77,8 @@ cd frontend
 npm install
 npm run dev
 ```
+
+The profile controls apply diet, city, and allergen changes by minting a fresh demo token and refreshing restaurant results. Use **📍 Use GPS** to map the browser's location to the nearest supported city (Bengaluru, Chennai, Delhi, Hyderabad, Mumbai, or Pune); browser location permission is required and geolocation generally requires HTTPS or localhost. The delivery-address field is currently a frontend display/edit field: GPS updates the selected city, while order previews and checkout use the address on the backend user profile.
 
 ### Environment Variables
 - `DATABASE_URL` — PostgreSQL URL in production (defaults to local SQLite)

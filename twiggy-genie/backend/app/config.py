@@ -13,7 +13,21 @@ DATABASE_URL: str = os.getenv(
 DATASET_DIR: Path = Path(
     os.getenv(
         "DATASET_DIR",
-        "/working_dir/c_4c5afef904246584/artifacts/file_generation/ttl=63d/intermediate/dataset/twiggy_genie_v1",
+        str(
+            next(
+                (
+                    candidate
+                    for candidate in (
+                        (BASE_DIR.parent.parent / "dataset" / "twiggy_genie_v1"),
+                        (BASE_DIR.parent / "dataset" / "twiggy_genie_v1"),
+                        (Path.cwd() / "dataset" / "twiggy_genie_v1"),
+                        (BASE_DIR / "dataset" / "twiggy_genie_v1"),
+                    )
+                    if (candidate / "restaurants.json").is_file()
+                ),
+                BASE_DIR.parent.parent / "dataset" / "twiggy_genie_v1",
+            )
+        ),
     )
 )
 

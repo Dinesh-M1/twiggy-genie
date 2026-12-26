@@ -119,6 +119,44 @@ def test_g2_preference_memory_and_profile_change_safety(phase4_env):
         assert exc.value.code == "ALLERGEN_CONFLICT"
 
 
+def test_cart_item_quantity_endpoint_updates_and_removes_items(phase4_env):
+    client, Session = phase4_env
+    tok = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 1000},
+    ).json()
+    headers = {"Authorization": f"Bearer {tok['token']}"}
+
+    with Session() as db:
+        dish = db.scalar(
+            select(Dish).join(Restaurant).where(Restaurant.is_open.is_(True), Dish.veg_type == "veg")
+        )
+        dish_id = dish.id
+
+    added = client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": dish_id, "quantity": 1},
+    )
+    assert added.status_code == 200
+    assert added.json()["items"][0]["quantity"] == 1
+
+    increased = client.patch(f"/api/cart/items/{dish_id}", headers=headers, json={"quantity": 3})
+    assert increased.status_code == 200
+    assert increased.json()["items"][0]["quantity"] == 3
+
+    decreased = client.patch(f"/api/cart/items/{dish_id}", headers=headers, json={"quantity": 1})
+    assert decreased.status_code == 200
+    assert decreased.json()["items"][0]["quantity"] == 1
+
+    removed = client.patch(f"/api/cart/items/{dish_id}", headers=headers, json={"quantity": 0})
+    assert removed.status_code == 200
+    assert removed.json()["items"] == []
+
+    missing = client.patch(f"/api/cart/items/{dish_id}", headers=headers, json={"quantity": 0})
+    assert missing.status_code == 404
+
+
 def test_g3_order_sse_last_event_id_and_isolation(phase4_env):
     client, Session = phase4_env
     u1 = client.post(

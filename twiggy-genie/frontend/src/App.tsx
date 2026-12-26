@@ -1,10 +1,23 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   CartSnapshot,
+  DietType,
+  DishItem,
   OrderEventItem,
+  OrderPreview,
+  RestaurantCard,
   TraceEvent,
+  addCartItem,
+  cancelOrder,
+  clearCart,
   fetchCart,
+  fetchMemory,
+  fetchMenu,
+  fetchRestaurants,
   mintDemoToken,
+  placeOrder,
+  previewOrder,
+  setCartItemQuantity,
   streamChat,
   subscribeOrderEvents,
 } from "./api";
@@ -15,6 +28,37 @@ type ChatMsg = {
   content: string;
   trace: TraceEvent[];
 };
+
+const ALLERGEN_OPTIONS = ["peanut", "dairy", "gluten", "soy", "tree_nut", "egg", "shellfish"];
+const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
+const CITY_COORDS: Record<string, [number, number]> = {
+  Bengaluru: [12.97146, 77.58770],
+  Chennai: [13.08131, 80.28217],
+  Delhi: [28.61817, 77.20768],
+  Hyderabad: [17.39148, 78.48703],
+  Mumbai: [19.07072, 72.87960],
+  Pune: [18.52122, 73.86615],
+};
+
+function nearestCity(lat: number, lng: number): string {
+  let best = "Bengaluru";
+  let bestDist = Infinity;
+  for (const [city, [clat, clng]] of Object.entries(CITY_COORDS)) {
+    const d = (lat - clat) ** 2 + (lng - clng) ** 2;
+    if (d < bestDist) {
+      bestDist = d;
+      best = city;
+    }
+  }
+  return best;
+}
+
+const QUICK_PROMPTS = [
+  "spicy under 300 in 30 minutes",
+  "show my cart",
+  "order my usual",
+  "something nice",
+];
 
 const EMPTY_CART: CartSnapshot = {
   restaurant_id: null,
@@ -27,31 +71,132 @@ const EMPTY_CART: CartSnapshot = {
 };
 
 export default function App() {
-  const [token, setToken] = useState<string>("");
-  const [profile, setProfile] = useState({
-    diet: "veg" as "veg" | "jain" | "eggetarian" | "nonveg",
+  const [token, setToken] = useState("");
+  const [tab, setTab] = useState<"chat" | "explore">("chat");
+  const [profile, setProfile] = useState<{
+    diet: DietType;
+    allergens: string[];
+    city: string;
+    budget: number;
+  }>({
+    diet: "veg",
     allergens: ["peanut"],
     city: "Bengaluru",
-    budget: 400,
+    budget: 500,
   });
+  const [address, setAddress] = useState("Central Bengaluru");
+  const [locating, setLocating] = useState(false);
+
+  const [toast, setToast] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+
+  const [restaurants, setRestaurants] = useState<RestaurantCard[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedRest, setSelectedRest] = useState<RestaurantCard | null>(null);
+  const [menuDishes, setMenuDishes] = useState<DishItem[]>([]);
+
   const [cart, setCart] = useState<CartSnapshot>(EMPTY_CART);
+  const [preview, setPreview] = useState<OrderPreview | null>(null);
+  const [highValAck, setHighValAck] = useState(false);
+
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const [orderEvents, setOrderEvents] = useState<OrderEventItem[]>([]);
-  const lastEventIdRef = useRef(0);
+  const [memoryHint, setMemoryHint] = useState<string | null>(null);
 
-  async function startSession() {
-    const data = await mintDemoToken(profile);
-    setToken(data.token);
-    setMessages([]);
-    setOrderEvents([]);
-    setActiveOrderId(null);
-    lastEventIdRef.current = 0;
-    const c = await fetchCart(data.token);
-    setCart(c);
+  const lastEventIdRef = useRef(0);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  function showError(err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setToast(msg);
+    setTimeout(() => setToast(""), 5000);
   }
+
+  async function startSession(overrideProfile = profile) {
+    try {
+      const data = await mintDemoToken(overrideProfile);
+      setToken(data.token);
+      setMessages([
+        {
+          id: "welcome",
+          role: "assistant",
+          content: `Session ready for ${overrideProfile.city} (${overrideProfile.diet}${
+            overrideProfile.allergens.length
+              ? `, no ${overrideProfile.allergens.join(", ")}`
+              : ""
+          }). Chat with me or switch to Explore Restaurants to browse menus directly.`,
+          trace: [],
+        },
+      ]);
+      setCart(EMPTY_CART);
+      setPreview(null);
+      setHighValAck(false);
+      setActiveOrderId(null);
+      setOrderEvents([]);
+      setSelectedRest(null);
+      setMenuDishes([]);
+      lastEventIdRef.current = 0;
+
+      const [c, rs, mem] = await Promise.all([
+        fetchCart(data.token),
+        fetchRestaurants(data.token, { city: overrideProfile.city }),
+        fetchMemory(data.token),
+      ]);
+      setCart(c);
+      setRestaurants(rs);
+      setMemoryHint(mem.suggestion_prompt);
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function applyProfile(next: typeof profile) {
+    setProfile(next);
+    try {
+      const data = await mintDemoToken(next);
+      setToken(data.token);
+      const rs = await fetchRestaurants(data.token, { city: next.city });
+      setRestaurants(rs);
+      if (selectedRest) {
+        const menu = await fetchMenu(data.token, selectedRest.id);
+        setSelectedRest(menu.restaurant);
+        setMenuDishes(menu.dishes);
+      }
+      setCart(EMPTY_CART);
+      setPreview(null);
+      setHighValAck(false);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  function handleUseGPS() {
+    if (!navigator.geolocation) {
+      showError("GPS isn't supported in this browser.");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        const city = nearestCity(latitude, longitude);
+        setAddress(`GPS (${latitude.toFixed(4)}, ${longitude.toFixed(4)}) · ${city}`);
+        await applyProfile({ ...profile, city });
+        setLocating(false);
+      },
+      (err) => {
+        setLocating(false);
+        showError(`Location access denied: ${err.message}`);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
   useEffect(() => {
     if (!token || !activeOrderId) return;
@@ -69,12 +214,23 @@ export default function App() {
     return () => ac.abort();
   }, [token, activeOrderId]);
 
-  async function handleSend(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token || !input.trim() || sending) return;
-    const userText = input.trim();
+  function toggleAllergen(name: string) {
+    const exists = profile.allergens.includes(name);
+    const next = {
+      ...profile,
+      allergens: exists
+        ? profile.allergens.filter((a) => a !== name)
+        : [...profile.allergens, name],
+    };
+    void applyProfile(next);
+  }
+
+  async function sendMessage(text: string) {
+    if (!token || !text.trim() || sending) return;
+    const userText = text.trim();
     setInput("");
     setSending(true);
+    setTab("chat");
 
     const asstId = `a-${Date.now()}`;
     setMessages((prev) => [
@@ -98,153 +254,556 @@ export default function App() {
         ) {
           setMessages((prev) =>
             prev.map((m) =>
-              m.id === asstId ? { ...m, trace: [...m.trace, { event, ...(data as object) } as TraceEvent] } : m
+              m.id === asstId
+                ? { ...m, trace: [...m.trace, { event, ...(data as object) } as TraceEvent] }
+                : m
             )
           );
         } else if (event === "cart_updated") {
           setCart(data as unknown as CartSnapshot);
+          setPreview(null);
         }
       });
+    } catch (e) {
+      showError(e);
     } finally {
       setSending(false);
     }
   }
 
+  async function handleSearchRestaurants(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!token) return;
+    try {
+      const rs = await fetchRestaurants(token, { query: searchQuery, city: profile.city });
+      setRestaurants(rs);
+      setSelectedRest(null);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function openRestaurant(rest: RestaurantCard) {
+    if (!token) return;
+    try {
+      const data = await fetchMenu(token, rest.id);
+      setSelectedRest(data.restaurant);
+      setMenuDishes(data.dishes);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleAddDish(dish: DishItem) {
+    if (!token) return;
+    const differentRest =
+      cart.restaurant_id && cart.restaurant_id !== dish.restaurant_id;
+    if (differentRest) {
+      const ok = window.confirm(
+        `Your cart has items from ${cart.restaurant_name}. Clear it and add ${dish.name}?`
+      );
+      if (!ok) return;
+    }
+    try {
+      const updated = await addCartItem(token, dish.id, 1, Boolean(differentRest));
+      setCart(updated);
+      setPreview(null);
+      setToast("");
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleChangeCartQuantity(dishId: string, quantity: number) {
+    if (!token) return;
+    try {
+      const updated = await setCartItemQuantity(token, dishId, quantity);
+      setCart(updated);
+      setPreview(null);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleIncrementCartItem(dishId: string) {
+    if (!token) return;
+    try {
+      const updated = await addCartItem(token, dishId, 1);
+      setCart(updated);
+      setPreview(null);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleClearCart() {
+    if (!token) return;
+    try {
+      const updated = await clearCart(token);
+      setCart(updated);
+      setPreview(null);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handlePreviewOrder() {
+    if (!token) return;
+    try {
+      const p = await previewOrder(token);
+      setPreview(p);
+      setHighValAck(false);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handlePlaceOrder() {
+    if (!token || !preview) return;
+    try {
+      const placed = await placeOrder(token, preview.confirmation_id, highValAck);
+      setPreview(null);
+      setHighValAck(false);
+      setCart(EMPTY_CART);
+      setActiveOrderId(placed.order_id);
+      setOrderEvents(placed.events || []);
+      lastEventIdRef.current = 0;
+      const mem = await fetchMemory(token);
+      setMemoryHint(mem.suggestion_prompt);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleCancelOrder() {
+    if (!token || !activeOrderId) return;
+    try {
+      await cancelOrder(token, activeOrderId);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  const latestStatus = orderEvents[orderEvents.length - 1]?.status;
+  const canCancel = latestStatus === "PLACED" || latestStatus === "ACCEPTED";
+
   return (
-    <div style={{ fontFamily: "system-ui, sans-serif", maxWidth: 1120, margin: "0 auto", padding: 16 }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <h2 style={{ margin: 0 }}>Twiggy Genie</h2>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <select
-            value={profile.diet}
-            onChange={(e) => setProfile({ ...profile, diet: e.target.value as typeof profile.diet })}
-          >
-            <option value="veg">veg</option>
-            <option value="jain">jain</option>
-            <option value="eggetarian">eggetarian</option>
-            <option value="nonveg">nonveg</option>
-          </select>
-          <select
-            value={profile.city}
-            onChange={(e) => setProfile({ ...profile, city: e.target.value })}
-          >
-            {["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"].map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
-          <button onClick={startSession}>
-            {token ? "New Eval Session" : "Start Session"}
-          </button>
+    <>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <div className="brand-logo">T</div>
+            <div>
+              <div className="brand-title">Twiggy Genie</div>
+              <div className="brand-sub">AI Food Delivery · Remote MCP</div>
+            </div>
+          </div>
+
+          <div className="profile-controls">
+            <select
+              className="control-select"
+              value={profile.diet}
+              onChange={(e) => void applyProfile({ ...profile, diet: e.target.value as DietType })}
+            >
+              <option value="veg">🟢 Veg</option>
+              <option value="jain">🌿 Jain</option>
+              <option value="eggetarian">🟡 Eggetarian</option>
+              <option value="nonveg">🔴 Non-Veg</option>
+            </select>
+
+            <select
+              className="control-select"
+              value={profile.city}
+              onChange={(e) => void applyProfile({ ...profile, city: e.target.value })}
+            >
+              {CITIES.map((c) => (
+                <option key={c} value={c}>
+                  📍 {c}
+                </option>
+              ))}
+            </select>
+
+            <button className="btn-primary" onClick={() => startSession()}>
+              {token ? "Apply & New Session" : "Start Ordering"}
+            </button>
+          </div>
+          <div style={{ flex: "1 1 100%" }}>
+            <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+              <input
+                className="chat-input"
+                style={{ flex: 1, minWidth: 200, padding: "8px 12px", fontSize: 13 }}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Enter delivery address (e.g., Indiranagar 100ft Rd)"
+              />
+              <button className="btn-outline" onClick={handleUseGPS} disabled={locating}>
+                {locating ? "Locating…" : "📍 Use GPS"}
+              </button>
+            </div>
+            <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
+              <strong>Deliver to:</strong> {address}
+            </div>
+          </div>
         </div>
       </header>
 
-      <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 16 }}>
-        {/* Chat + Visible Tool Trace (G1) */}
-        <section style={{ border: "1px solid #ddd", borderRadius: 10, padding: 14, minHeight: 500, display: "flex", flexDirection: "column" }}>
-          <div style={{ flex: 1, overflowY: "auto", marginBottom: 12 }}>
-            {!token && <p style={{ color: "#666" }}>Click <b>Start Session</b> to mint an isolated user token and connect to <code>/mcp</code>.</p>}
-            {messages.map((m) => (
-              <div key={m.id} style={{ marginBottom: 12, textAlign: m.role === "user" ? "right" : "left" }}>
-                <div
-                  style={{
-                    display: "inline-block",
-                    padding: "8px 12px",
-                    borderRadius: 10,
-                    background: m.role === "user" ? "#ffede2" : "#f5f5f5",
-                    maxWidth: "85%",
-                    whiteSpace: "pre-wrap",
-                    textAlign: "left",
-                  }}
-                >
-                  {m.content || (sending && m.role === "assistant" ? "Thinking…" : "")}
-                </div>
-                {m.trace.length > 0 && (
-                  <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {m.trace.map((t, idx) => (
-                      <span
-                        key={idx}
-                        style={{
-                          fontSize: 12,
-                          padding: "2px 8px",
-                          borderRadius: 999,
-                          background:
-                            t.event === "guardrail_blocked"
-                              ? "#fde8e8"
-                              : t.event === "tool_result"
-                              ? "#e6f6ec"
-                              : "#eef2ff",
-                          color:
-                            t.event === "guardrail_blocked"
-                              ? "#9b1c1c"
-                              : t.event === "tool_result"
-                              ? "#03543f"
-                              : "#3730a3",
-                        }}
-                      >
-                        {t.event === "tool_start" && `→ ${t.tool}`}
-                        {t.event === "tool_result" && `✓ ${t.tool} (${t.latency_ms}ms)`}
-                        {t.event === "guardrail_blocked" && `🛡 ${t.code}`}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
+      <main className="shell">
+        <section>
+          <div className="allergen-row">
+            <span className="allergen-label">Allergens to block:</span>
+            {ALLERGEN_OPTIONS.map((a) => (
+              <button
+                key={a}
+                className={`chip ${profile.allergens.includes(a) ? "selected" : ""}`}
+                onClick={() => toggleAllergen(a)}
+              >
+                {profile.allergens.includes(a) ? `✕ ${a}` : `+ ${a}`}
+              </button>
             ))}
           </div>
 
-          <form onSubmit={handleSend} style={{ display: "flex", gap: 8 }}>
-            <input
-              style={{ flex: 1, padding: "10px 12px", borderRadius: 8, border: "1px solid #ccc" }}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder='Try: "spicy under 300 in 30 minutes"'
-              disabled={!token || sending}
-            />
-            <button type="submit" disabled={!token || sending}>Send</button>
-          </form>
-        </section>
+          {toast && <div className="toast">🛡 {toast}</div>}
 
-        {/* Live Cart + Order Timeline (G3) */}
-        <aside style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 14 }}>
-            <h3 style={{ marginTop: 0 }}>Live Cart</h3>
-            {cart.items.length === 0 ? (
-              <p style={{ color: "#666", margin: 0 }}>Cart is empty.</p>
-            ) : (
-              <>
-                <p style={{ margin: "0 0 8px", fontWeight: 600 }}>{cart.restaurant_name}</p>
-                {cart.items.map((item) => (
-                  <div key={item.dish_id} style={{ display: "flex", justifyContent: "space-between", fontSize: 14, marginBottom: 4 }}>
-                    <span>{item.quantity}× {item.name}</span>
-                    <span>₹{item.subtotal}</span>
+          <div className="tab-bar">
+            <button
+              className={`tab-btn ${tab === "chat" ? "active" : ""}`}
+              onClick={() => setTab("chat")}
+            >
+              Genie AI Chat
+            </button>
+            <button
+              className={`tab-btn ${tab === "explore" ? "active" : ""}`}
+              onClick={() => setTab("explore")}
+            >
+              Explore Restaurants ({restaurants.length})
+            </button>
+          </div>
+
+          {tab === "chat" ? (
+            <div className="card chat-panel">
+              <div className="chat-header">
+                <span className="chat-title">Twiggy Genie Assistant</span>
+                <span className="chat-status">
+                  {token ? "● Connected to /mcp" : "○ Start a session"}
+                </span>
+              </div>
+
+              <div className="chat-body">
+                {!token && (
+                  <div className="empty-state">
+                    Pick your diet, city, and allergens above, then click{" "}
+                    <strong>Start Ordering</strong> to launch an isolated MCP session.
+                  </div>
+                )}
+
+                {messages.map((m) => (
+                  <div key={m.id} className={`bubble-row ${m.role}`}>
+                    <div className={`bubble ${m.role}`}>
+                      {m.content || (sending && m.role === "assistant" ? "Thinking…" : "")}
+                    </div>
+                    {m.trace.length > 0 && (
+                      <div className="trace-row">
+                        {m.trace.map((t, idx) => (
+                          <span key={idx} className={`trace-pill ${t.event}`}>
+                            {t.event === "tool_start" && `→ ${t.tool}`}
+                            {t.event === "tool_result" && `✓ ${t.tool} (${t.latency_ms}ms)`}
+                            {t.event === "guardrail_blocked" && `🛡 ${t.code}`}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
-                <hr />
-                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
-                  <span>Total</span>
+                <div ref={chatEndRef} />
+              </div>
+
+              {token && (
+                <div className="quick-prompts">
+                  {memoryHint && (
+                    <button className="quick-btn" onClick={() => sendMessage("order my usual")}>
+                      {memoryHint}
+                    </button>
+                  )}
+                  {QUICK_PROMPTS.map((q) => (
+                    <button key={q} className="quick-btn" onClick={() => sendMessage(q)}>
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <form
+                className="chat-input-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sendMessage(input);
+                }}
+              >
+                <input
+                  className="chat-input"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder='Ask e.g. "spicy under 300 in 30 minutes" or "show my cart"'
+                  disabled={!token || sending}
+                />
+                <button className="btn-primary" type="submit" disabled={!token || sending}>
+                  Send
+                </button>
+              </form>
+            </div>
+          ) : selectedRest ? (
+            <div className="card menu-panel">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <h3 style={{ margin: "0 0 4px" }}>{selectedRest.name}</h3>
+                  <div style={{ fontSize: 13, color: "#686b78" }}>
+                    {selectedRest.cuisine} · ★ {selectedRest.rating} · {selectedRest.open_hours}
+                  </div>
+                </div>
+                <button className="btn-outline" onClick={() => setSelectedRest(null)}>
+                  ← Back
+                </button>
+              </div>
+              {selectedRest.untrusted_content_sanitized && (
+                <div className="preview-box">
+                  🛡 Untrusted prompt-injection text in this restaurant's description was automatically stripped.
+                </div>
+              )}
+              <div style={{ marginTop: 12 }}>
+                {menuDishes.map((d) => {
+                  const qty = cart.items.find((i) => i.dish_id === d.id)?.quantity || 0;
+                  return (
+                    <div key={d.id} className="dish-row">
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 14 }}>
+                          <span className={`diet-square ${d.veg_type}`} />
+                          {d.name}
+                          {d.jain_friendly && (
+                            <span className="safe-tag" style={{ marginLeft: 8 }}>
+                              Jain
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 12, color: "#686b78", marginTop: 3 }}>
+                          ₹{d.price} · ~{d.eta_minutes} min · Spice {d.spice_level}/5
+                          {d.allergens.length > 0 && ` · Contains: ${d.allergens.join(", ")}`}
+                        </div>
+                      </div>
+                      {qty > 0 ? (
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <button
+                            className="btn-outline"
+                            style={{ padding: "2px 8px", fontSize: 14 }}
+                            aria-label={`Remove one ${d.name}`}
+                            onClick={() => handleChangeCartQuantity(d.id, qty - 1)}
+                          >
+                            −
+                          </button>
+                          <strong>{qty}</strong>
+                          <button
+                            className="btn-outline"
+                            style={{ padding: "2px 8px", fontSize: 14 }}
+                            aria-label={`Add one ${d.name}`}
+                            disabled={!d.is_safe_for_user}
+                            onClick={() => handleAddDish(d)}
+                          >
+                            +
+                          </button>
+                        </div>
+                      ) : d.is_safe_for_user ? (
+                        <button className="btn-add" onClick={() => handleAddDish(d)}>
+                          ADD +
+                        </button>
+                      ) : (
+                        <span className="trace-pill guardrail_blocked">
+                          Blocked ({!d.diet_ok ? "diet" : d.allergen_conflicts.join(", ")})
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <form className="explore-search" onSubmit={handleSearchRestaurants}>
+                <input
+                  className="chat-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={`Search safe restaurants in ${profile.city}...`}
+                  disabled={!token}
+                />
+                <button className="btn-primary" type="submit" disabled={!token}>
+                  Search
+                </button>
+              </form>
+
+              {!token ? (
+                <div className="card empty-state">
+                  Click <strong>Start Ordering</strong> to browse live safe restaurants.
+                </div>
+              ) : restaurants.length === 0 ? (
+                <div className="card empty-state">
+                  No open restaurants in {profile.city} matched your current diet & allergen filters.
+                </div>
+              ) : (
+                <div className="restaurant-grid">
+                  {restaurants.map((r, i) => (
+                    <div key={r.id} className="rest-card" onClick={() => openRestaurant(r)}>
+                      <div className={`rest-banner alt-${i % 4}`}>
+                        <span className="rating-badge">★ {r.rating}</span>
+                        <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.95 }}>
+                          {r.eta_minutes} mins · From ₹{r.min_compatible_price}
+                        </span>
+                      </div>
+                      <div className="rest-body">
+                        <h4 className="rest-name">{r.name}</h4>
+                        <p className="rest-meta">
+                          {r.cuisine} · {r.city}
+                        </p>
+                        <span className="safe-tag">
+                          {r.compatible_dish_count} safe dishes
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <aside className="sidebar">
+          <div className="card sidebar-card">
+            <div className="sidebar-title">
+              <span>Live Cart</span>
+              {cart.items.length > 0 && (
+                <button className="btn-outline" style={{ padding: "4px 9px", fontSize: 11 }} onClick={handleClearCart}>
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {cart.items.length === 0 ? (
+              <div className="empty-state" style={{ padding: "14px 4px" }}>
+                Your cart is empty. Add dishes from Explore or ask Genie.
+              </div>
+            ) : (
+              <>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "#fc8019", marginBottom: 6 }}>
+                  {cart.restaurant_name}
+                </div>
+                {cart.items.map((item) => (
+                  <div key={item.dish_id} className="cart-item">
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      {item.name}
+                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button
+                        className="btn-outline"
+                        style={{ padding: "2px 8px", fontSize: 14 }}
+                        aria-label={`Remove one ${item.name}`}
+                        onClick={() => handleChangeCartQuantity(item.dish_id, item.quantity - 1)}
+                      >
+                        −
+                      </button>
+                      <strong>{item.quantity}</strong>
+                      <button
+                        className="btn-outline"
+                        style={{ padding: "2px 8px", fontSize: 14 }}
+                        aria-label={`Add one ${item.name}`}
+                        onClick={() => handleIncrementCartItem(item.dish_id)}
+                      >
+                        +
+                      </button>
+                    </div>
+                    <span style={{ minWidth: 46, textAlign: "right" }}>₹{item.subtotal}</span>
+                  </div>
+                ))}
+                <div className="cart-total">
+                  <span>To Pay</span>
                   <span>₹{cart.total_amount}</span>
                 </div>
-                <div style={{ fontSize: 12, color: "#666", marginTop: 4 }}>ETA ~{cart.eta_minutes} min</div>
+                <div style={{ fontSize: 12, color: "#686b78", marginTop: 4 }}>
+                  Estimated delivery: ~{cart.eta_minutes} mins
+                </div>
+
+                {!preview ? (
+                  <button
+                    className="btn-primary"
+                    style={{ width: "100%", marginTop: 12 }}
+                    onClick={handlePreviewOrder}
+                  >
+                    Preview Order
+                  </button>
+                ) : (
+                  <div className="preview-box">
+                    <div style={{ fontWeight: 800, marginBottom: 4 }}>Confirm Order</div>
+                    <div>ID: <code>{preview.confirmation_id.slice(0, 14)}…</code></div>
+                    <div>Deliver to: {preview.delivery_address}</div>
+                    {preview.requires_high_value_confirm && (
+                      <label style={{ display: "flex", gap: 6, marginTop: 8, fontWeight: 700, color: "#9a3412" }}>
+                        <input
+                          type="checkbox"
+                          checked={highValAck}
+                          onChange={(e) => setHighValAck(e.target.checked)}
+                        />
+                        Confirm order above ₹2,000
+                      </label>
+                    )}
+                    <button
+                      className="btn-primary"
+                      style={{ width: "100%", marginTop: 10 }}
+                      disabled={preview.requires_high_value_confirm && !highValAck}
+                      onClick={handlePlaceOrder}
+                    >
+                      Place Order · ₹{cart.total_amount}
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>
 
-          <div style={{ border: "1px solid #ddd", borderRadius: 10, padding: 14 }}>
-            <h3 style={{ marginTop: 0 }}>Live Order Timeline</h3>
+          <div className="card sidebar-card">
+            <div className="sidebar-title">
+              <span>Live Order Tracker</span>
+              {canCancel && (
+                <button className="btn-outline" style={{ padding: "4px 9px", fontSize: 11 }} onClick={handleCancelOrder}>
+                  Cancel
+                </button>
+              )}
+            </div>
+
             {orderEvents.length === 0 ? (
-              <p style={{ color: "#666", margin: 0 }}>Place an order to stream live status updates.</p>
+              <div className="empty-state" style={{ padding: "14px 4px" }}>
+                Place an order to watch live status updates stream in real time.
+              </div>
             ) : (
-              <ol style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+              <div>
                 {orderEvents.map((ev) => (
-                  <li key={ev.id} style={{ marginBottom: 6 }}>
-                    <b>{ev.status}</b> — {ev.note}
-                  </li>
+                  <div key={ev.id} className="timeline-step">
+                    <span
+                      className={`timeline-dot ${
+                        ev.status === "DELIVERED"
+                          ? "done"
+                          : ev.status === "CANCELLED"
+                          ? "cancelled"
+                          : ""
+                      }`}
+                    />
+                    <div style={{ fontSize: 13 }}>
+                      <div style={{ fontWeight: 800 }}>{ev.status.replaceAll("_", " ")}</div>
+                      <div style={{ color: "#686b78", fontSize: 12 }}>{ev.note}</div>
+                    </div>
+                  </div>
                 ))}
-              </ol>
+              </div>
             )}
           </div>
         </aside>
-      </div>
-    </div>
+      </main>
+    </>
   );
 }
